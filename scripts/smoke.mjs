@@ -122,6 +122,10 @@ try {
   })
   const call = toolTurn.blocks.find((block) => block.type === 'tool-call')
   if (call === undefined) throw new Error('agy did not call the echo tool')
+  const emitted = JSON.parse(call.arguments)
+  if (typeof emitted.text !== 'string') {
+    throw new Error(`agy's echo call did not carry its text argument (emitted ${call.arguments})`)
+  }
   await step('tool continuation', {
     provider: 'antigravity-agent',
     model: MODEL,

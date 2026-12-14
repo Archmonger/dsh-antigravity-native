@@ -1,7 +1,7 @@
 /** Unit tests for the tool-name mapping and the call registry. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PendingTools, PREFIX, SERVER_NAME, harnessNameOf, mcpResult, shortName } from '../lib/tools.js'
+import { PendingTools, PREFIX, SERVER_NAME, harnessArgumentsOf, harnessNameOf, mcpResult, shortName } from '../lib/tools.js'
 
 const TOOLS = [
   { name: 'bash' },
@@ -53,6 +53,29 @@ test('harnessNameOf rejects built-ins and unknown tools', () => {
   assert.equal(harnessNameOf(`${PREFIX}not_offered`, undefined, TOOLS), undefined)
   assert.equal(harnessNameOf('call_mcp_tool', { toolName: 'not_offered' }, TOOLS), undefined)
   assert.equal(harnessNameOf('call_mcp_tool', undefined, TOOLS), undefined)
+})
+
+test('harnessArgumentsOf unwraps the lazy dispatcher payload', () => {
+  // The real agy 1.5.30 spelling nests the tool's arguments under `Arguments`.
+  assert.deepEqual(
+    harnessArgumentsOf('call_mcp_tool', { Arguments: { command: 'ls' }, ServerName: SERVER_NAME, ToolName: 'bash' }),
+    { command: 'ls' },
+  )
+  // Alternative spellings a build might use, including a JSON string payload.
+  assert.deepEqual(harnessArgumentsOf('call_mcp_tool', { arguments: { text: 'hi' } }), { text: 'hi' })
+  assert.deepEqual(harnessArgumentsOf('call_mcp_tool', { args: { text: 'hi' } }), { text: 'hi' })
+  assert.deepEqual(harnessArgumentsOf('call_mcp_tool', { Arguments: '{"text":"hi"}' }), { text: 'hi' })
+  // A dispatcher call without a payload still reaches the tool with empty
+  // arguments; the required-field checks belong to the harness tool itself.
+  assert.deepEqual(harnessArgumentsOf('call_mcp_tool', { ServerName: SERVER_NAME, ToolName: 'bash' }), {})
+  // An unparseable payload must not take the stream down.
+  assert.equal(harnessArgumentsOf('call_mcp_tool', { Arguments: '{not json' }), undefined)
+})
+
+test('harnessArgumentsOf passes eager and bare calls through untouched', () => {
+  assert.deepEqual(harnessArgumentsOf('mcp_dsh-harness_bash', { command: 'ls' }), { command: 'ls' })
+  assert.deepEqual(harnessArgumentsOf('bash', { command: 'ls' }), { command: 'ls' })
+  assert.equal(harnessArgumentsOf('bash', undefined), undefined)
 })
 
 test('PendingTools resolves an announcement that precedes the call', async () => {

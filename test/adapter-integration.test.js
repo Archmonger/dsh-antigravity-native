@@ -192,7 +192,7 @@ test('a tool round parks the process and resumes with the harness result', async
 })
 
 test('the lazy dispatcher surface announces through call_mcp_tool', async (t) => {
-  const { config } = sandbox(t, { FAKE_AGY_SCENARIO: 'lazy' })
+  const { config } = sandbox(t, { FAKE_AGY_SCENARIO: 'lazy', FAKE_AGY_TOOL_ARGS: JSON.stringify({ command: 'ls -la' }) })
   const adapter = adapterFor(config(), t)
 
   const first = await collect(adapter, {
@@ -204,6 +204,7 @@ test('the lazy dispatcher surface announces through call_mcp_tool', async (t) =>
   const calls = toolCallsOf(first)
   assert.equal(calls.length, 1, 'the dispatcher announcement maps back to the harness tool')
   assert.equal(calls[0].name, 'bash')
+  assert.deepEqual(JSON.parse(calls[0].arguments), { command: 'ls -la' }, 'the emitted arguments are the dispatcher payload, not the wrapper')
   assert.deepEqual(finishOf(first), { kind: 'tool-calls' })
 
   const entry = adapter.entries.get('session-3')
