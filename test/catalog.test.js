@@ -38,20 +38,42 @@ test('the fallback keeps the provider selectable with one auto entry', (t) => {
   assert.equal(catalog.models[0].name, 'Auto (Antigravity)')
 })
 
-test('discovery via `agy models` replaces the fallback and is cached', async (t) => {
+test('discovery folds effort variants into one family, replaces the fallback and is cached', async (t) => {
   const dir = sandbox(t)
   const launch = () => ({ executable: FAKE_AGY, env: process.env, cwd: dir })
   const catalog = new ModelCatalog({ launch, models: () => undefined })
   const models = await catalog.refresh()
-  assert.deepEqual(models.map((model) => model.id), ['auto', 'gemini-test-medium', 'gemini-test-high'])
-  assert.equal(models[1].name, 'Gemini Test (Medium)')
+  assert.deepEqual(models.map((model) => model.id), ['auto', 'gemini-test'])
+  assert.equal(models[1].name, 'Gemini Test', 'the family name drops the effort level')
+  assert.deepEqual(models[1].efforts, ['medium', 'high'], 'efforts keep the canonical order')
   const cached = JSON.parse(readFileSync(cachePath(dir), 'utf8'))
   assert.equal(cached.version, 1)
-  assert.deepEqual(cached.models.map((model) => model.id), ['auto', 'gemini-test-medium', 'gemini-test-high'])
+  assert.deepEqual(cached.models.map((model) => model.id), ['auto', 'gemini-test'])
 
   // The cache is the offline fallback: a catalog with a dead executable still loads it.
   const offline = new ModelCatalog({ launch: () => ({ executable: '/nonexistent/agy', env: process.env, cwd: dir }), models: () => undefined })
-  assert.deepEqual(offline.models.map((model) => model.id), ['auto', 'gemini-test-medium', 'gemini-test-high'])
+  assert.deepEqual(offline.models.map((model) => model.id), ['auto', 'gemini-test'])
+})
+
+test('ids without an effort suffix stay standalone entries', async (t) => {
+  const dir = sandbox(t)
+  const fake = join(dir, 'fake-models.sh')
+  writeFileSync(
+    fake,
+    '#!/bin/sh\nprintf "gemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\nclaude-opus-5-5-low\\tClaude Opus 5.5 (Low)\\ngemini-4-carbon-medium\\tGemini 4 Carbon (Medium)\\n"\n',
+  )
+  chmodSync(fake, 0o755)
+  const catalog = new ModelCatalog({ launch: () => ({ executable: fake, env: process.env, cwd: dir }), models: () => undefined })
+  const models = await catalog.refresh()
+  assert.deepEqual(
+    models.map((model) => ({ id: model.id, name: model.name, efforts: model.efforts })),
+    [
+      { id: 'auto', name: 'Auto (Antigravity)', efforts: [] },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'high'] },
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['medium'] },
+    ],
+  )
 })
 
 test('a configured models list wins over discovery', async (t) => {

@@ -360,6 +360,85 @@ test('the auto model launches agy without a --model flag', async (t) => {
   assert.equal(args.model, undefined, 'agy rejects a literal --model auto; omission is its own default')
 })
 
+test('the host effort rides along as --effort beside the base model', async (t) => {
+  const { config, dir } = sandbox(t)
+  process.env.FAKE_AGY_ARGS_OUT = join(dir, 'args.json')
+  const adapter = adapterFor(config(), t)
+
+  await collect(adapter, {
+    sessionId: 'session-effort',
+    model: 'gemini-test',
+    reasoningEffort: 'medium',
+    messages: [user('hi')],
+  })
+
+  const args = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'))
+  assert.equal(args.model, 'gemini-test')
+  assert.equal(args.effort, 'medium')
+})
+
+test('a variant model id never carries --effort (agy rejects the combination)', async (t) => {
+  const { config, dir } = sandbox(t)
+  process.env.FAKE_AGY_ARGS_OUT = join(dir, 'args.json')
+  const adapter = adapterFor(config(), t)
+
+  await collect(adapter, {
+    sessionId: 'session-variant',
+    model: 'gemini-test-high',
+    reasoningEffort: 'low',
+    messages: [user('hi')],
+  })
+
+  const args = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'))
+  assert.equal(args.model, 'gemini-test-high')
+  assert.equal(args.effort, undefined)
+})
+
+test('the auto model ignores an effort the session still carries', async (t) => {
+  const { config, dir } = sandbox(t)
+  process.env.FAKE_AGY_ARGS_OUT = join(dir, 'args.json')
+  const adapter = adapterFor(config(), t)
+
+  await collect(adapter, {
+    sessionId: 'session-auto-effort',
+    model: 'auto',
+    reasoningEffort: 'high',
+    messages: [user('hi')],
+  })
+
+  const args = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'))
+  assert.equal(args.model, undefined)
+  assert.equal(args.effort, undefined)
+})
+
+test('an effort change restarts the process and resumes the conversation', async (t) => {
+  const { config, dir, startups } = sandbox(t)
+  process.env.FAKE_AGY_ARGS_OUT = join(dir, 'args.json')
+  const adapter = adapterFor(config(), t)
+
+  const first = await collect(adapter, {
+    sessionId: 'session-effort-switch',
+    model: 'gemini-test',
+    reasoningEffort: 'low',
+    messages: [user('hello world')],
+  })
+  const record = adapter.store.get('session-effort-switch')
+
+  await collect(adapter, {
+    sessionId: 'session-effort-switch',
+    model: 'gemini-test',
+    reasoningEffort: 'xhigh',
+    messages: [user('hello world'), assistant(textOf(first)), user('second question')],
+  })
+
+  const launches = startups()
+  assert.equal(launches.length, 2, 'the effort change retired the live process')
+  assert.equal(launches[1].conversation, record.conversationId, 'the new process resumed the conversation')
+  const args = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'))
+  assert.equal(args.effort, 'xhigh')
+  assert.equal(args.conversation, record.conversationId)
+})
+
 test('dispose stops the process, removes the socket and restores the MCP config', async (t) => {
   const { config, dir } = sandbox(t, { FAKE_AGY_SCENARIO: 'tool' })
   const mcpConfigPath = join(dir, 'mcp_config.json')

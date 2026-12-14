@@ -54,11 +54,12 @@ if (process.argv[2] === 'models') {
 
 /** Parse argv the way the plugin passes it. */
 function parseArgs(argv) {
-  const out = { model: undefined, conversation: undefined, settings: undefined, extra: [] }
+  const out = { model: undefined, effort: undefined, conversation: undefined, settings: undefined, extra: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--input-format' || arg === '--output-format') i++
     else if (arg === '--model') out.model = argv[++i]
+    else if (arg === '--effort') out.effort = argv[++i]
     else if (arg === '--conversation') out.conversation = argv[++i]
     else if (arg === '--settings') out.settings = argv[++i]
     else out.extra.push(arg)
@@ -81,6 +82,7 @@ if (ARGS_OUT !== undefined) {
     ARGS_OUT,
     JSON.stringify({
       model: args.model,
+      effort: args.effort,
       conversation: args.conversation,
       settings: args.settings === undefined ? undefined : JSON.parse(args.settings),
       extra: args.extra,
