@@ -45,6 +45,13 @@ const STARTUPS_OUT = process.env.FAKE_AGY_STARTUPS
 const SOCKET = process.env.DSH_ANTIGRAVITY_SOCKET
 const TICK_MS = Number(process.env.FAKE_AGY_TICK_MS ?? 2)
 
+// `agy models`: print the fake catalog as `id<TAB>name` on stdout and exit.
+// A model probe is not a launch: no ARGS_OUT, no STARTUPS_OUT recording.
+if (process.argv[2] === 'models') {
+  process.stdout.write('gemini-test-medium\tGemini Test (Medium)\ngemini-test-high\tGemini Test (High)\n')
+  process.exit(0)
+}
+
 /** Parse argv the way the plugin passes it. */
 function parseArgs(argv) {
   const out = { model: undefined, conversation: undefined, settings: undefined, extra: [] }

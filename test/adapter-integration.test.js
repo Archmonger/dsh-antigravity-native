@@ -344,6 +344,21 @@ test('launch flags carry the model, the settings baseline and the session socket
   assert.ok(args.settings.permissions.deny.includes('command'))
 })
 
+test('the auto model launches agy without a --model flag', async (t) => {
+  const { config, dir } = sandbox(t)
+  process.env.FAKE_AGY_ARGS_OUT = join(dir, 'args.json')
+  const adapter = adapterFor(config(), t)
+
+  await collect(adapter, {
+    sessionId: 'session-auto',
+    model: 'auto',
+    messages: [user('hi')],
+  })
+
+  const args = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8'))
+  assert.equal(args.model, undefined, 'agy rejects a literal --model auto; omission is its own default')
+})
+
 test('dispose stops the process, removes the socket and restores the MCP config', async (t) => {
   const { config, dir } = sandbox(t, { FAKE_AGY_SCENARIO: 'tool' })
   const mcpConfigPath = join(dir, 'mcp_config.json')
