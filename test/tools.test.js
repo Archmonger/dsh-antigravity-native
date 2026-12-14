@@ -35,6 +35,19 @@ test('harnessNameOf parses the lazy dispatcher arguments', () => {
   assert.equal(harnessNameOf('call_mcp_tool', { name: 'bash' }, TOOLS), 'bash')
 })
 
+test('harnessNameOf parses the real agy dispatcher spelling', () => {
+  // agy 1.5.30 reports the lazy call with capitalized parameter keys.
+  const parameters = { Arguments: { command: 'ls' }, ServerName: SERVER_NAME, ToolName: 'bash' }
+  assert.equal(harnessNameOf('call_mcp_tool', parameters, TOOLS), 'bash')
+})
+
+test('harnessNameOf rejects a dispatcher call aimed at another server', () => {
+  // The guard must not claim a same-named tool of a foreign MCP server.
+  const parameters = { Arguments: {}, ServerName: 'some-other-server', ToolName: 'bash' }
+  assert.equal(harnessNameOf('call_mcp_tool', parameters, TOOLS), undefined)
+  assert.equal(harnessNameOf('call_mcp_tool', { serverName: 'other', toolName: 'bash' }, TOOLS), undefined)
+})
+
 test('harnessNameOf rejects built-ins and unknown tools', () => {
   assert.equal(harnessNameOf('read_url', undefined, TOOLS), undefined)
   assert.equal(harnessNameOf(`${PREFIX}not_offered`, undefined, TOOLS), undefined)

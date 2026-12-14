@@ -84,8 +84,16 @@ if (ARGS_OUT !== undefined) {
 }
 
 /** Conversation state, cumulative like the real usage report. */
+const ZERO_USAGE = () => ({
+  input_tokens: 0,
+  output_tokens: 0,
+  thinking_tokens: 0,
+  cache_read_tokens: 0,
+  total_tokens: 0,
+})
+
 function loadConversation(id) {
-  if (STATE_DIR === undefined) return { id, prompts: 0, usage: { input_tokens: 0, output_tokens: 0, cached_tokens: 0 } }
+  if (STATE_DIR === undefined) return { id, prompts: 0, usage: ZERO_USAGE() }
   const path = join(STATE_DIR, `conversation-${id}.json`)
   if (!existsSync(path)) return undefined
   try {
@@ -114,17 +122,33 @@ if (STARTUPS_OUT !== undefined) {
 const conversationId = args.conversation ?? randomUUID()
 let conversation =
   args.conversation === undefined
-    ? { id: conversationId, prompts: 0, usage: { input_tokens: 0, output_tokens: 0, cached_tokens: 0 } }
+    ? { id: conversationId, prompts: 0, usage: ZERO_USAGE() }
     : loadConversation(conversationId)
 if (conversation === undefined) {
   process.stderr.write(`fake-agy: conversation "${conversationId}" not found\n`)
   process.exit(1)
 }
 
-/** Emit one NDJSON event. */
-function emit(event) {
-  process.stdout.write(`${JSON.stringify(event)}\n`)
+/** Emit one wire event in the real agy 1.5.30 envelope shape: the kind under
+ *  `event`, its payload nested under the same key, and conversation_id
+ *  mirrored at the top level exactly as the real CLI does. */
+function emitEnvelope(kind, payload) {
+  const envelope = { event: kind, [kind]: payload }
+  if (
+    payload !== undefined &&
+    payload !== null &&
+    typeof payload === 'object' &&
+    payload.conversation_id !== undefined
+  ) {
+    envelope.conversation_id = payload.conversation_id
+  }
+  process.stdout.write(`${JSON.stringify(envelope)}\n`)
 }
+
+/** The real stream numbers every step; the plugin ignores the index, but
+ *  fidelity costs nothing. Named apart from runPrompt's local `step`. */
+let stepCounter = 0
+const nextStep = () => ({ step_index: stepCounter++ })
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -166,7 +190,7 @@ async function mcpCall(toolName, toolArgs) {
       setTimeout(() => reject(new Error(`MCP ${method} timed out`)), 60_000).unref?.()
     })
   await request('initialize', {
-    protocolVersion: '2025-06-18',
+    protocolVersion: '2025-11-25',
     capabilities: {},
     clientInfo: { name: 'fake-agy', version: '1.0.0' },
   })
@@ -187,44 +211,47 @@ function replyText(promptText) {
 
 async function runPrompt(promptText) {
   if (SCENARIO === 'error') {
-    emit({ type: 'result', conversation_id: conversationId, status: 'ERROR', response: 'Not signed in. Please run `agy` and sign in with your Google account.', num_turns: 1, duration_seconds: 0.1 })
+    emitEnvelope('result', { conversation_id: conversationId, status: 'ERROR', response: 'Not signed in. Please run `agy` and sign in with your Google account.', num_turns: 1, duration_seconds: 0.1 })
     return
   }
 
   // The model "thinks", then answers with text.
-  emit({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE' })
+  emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'ACTIVE' })
   const text = replyText(promptText)
   const words = text.split(' ')
   for (let i = 0; i < words.length; i += 3) {
     const delta = words.slice(i, i + 3).join(' ') + (i + 3 < words.length ? ' ' : '')
-    emit({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: delta })
+    emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'ACTIVE', text_delta: delta })
     await sleep(TICK_MS)
   }
-  emit({ type: 'step_update', step_type: 'agent_response', state: 'DONE' })
+  emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'DONE' })
 
   if (SCENARIO === 'tool' || SCENARIO === 'lazy') {
     // Announce the tool call, then dispatch it and BLOCK, exactly like a real
-    // agy whose MCP handler is waiting for the harness's answer.
+    // agy whose MCP handler is waiting for the harness's answer. The real
+    // 1.5.30 dispatcher sends capitalized parameter keys, and the DONE echo
+    // repeats the announcement's parameters alongside the output.
     const toolInfo =
       SCENARIO === 'lazy'
-        ? { name: 'call_mcp_tool', parameters: { serverName: 'dsh-harness', toolName: TOOL, arguments: TOOL_ARGS } }
+        ? { name: 'call_mcp_tool', parameters: { Arguments: TOOL_ARGS, ServerName: 'dsh-harness', ToolName: TOOL } }
         : { name: `mcp_dsh-harness_${TOOL}`, parameters: TOOL_ARGS }
-    emit({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: toolInfo })
-    const wireName = SCENARIO === 'lazy' ? TOOL : TOOL
-    const result = await mcpCall(wireName, TOOL_ARGS)
-    emit({ type: 'step_update', step_type: 'tool', state: 'DONE', tool_info: { name: toolInfo.name, output: result } })
-    emit({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: replyText(promptText) })
-    emit({ type: 'step_update', step_type: 'agent_response', state: 'DONE' })
+    emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'tool', state: 'ACTIVE', tool_name: toolInfo.name, tool_info: toolInfo })
+    const result = await mcpCall(TOOL, TOOL_ARGS)
+    emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'tool', state: 'DONE', tool_name: toolInfo.name, tool_info: { name: toolInfo.name, parameters: toolInfo.parameters, output: result } })
+    emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'ACTIVE', text_delta: replyText(promptText) })
+    emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'DONE' })
   }
 
   conversation.prompts += 1
   const step = SCENARIO === 'cumulative' ? 1000 : 100
   conversation.usage.input_tokens += 500 + step * conversation.prompts
   conversation.usage.output_tokens += 40 + conversation.prompts
-  conversation.usage.cached_tokens += conversation.prompts > 1 ? 400 : 0
+  conversation.usage.thinking_tokens += 165
+  conversation.usage.cache_read_tokens += conversation.prompts > 1 ? 400 : 0
+  conversation.usage.total_tokens =
+    conversation.usage.input_tokens + conversation.usage.output_tokens + conversation.usage.cache_read_tokens
   saveConversation(conversation)
-  emit({
-    type: 'result',
+  emitEnvelope('result', {
     conversation_id: conversationId,
     status: 'SUCCESS',
     response: text,
@@ -234,11 +261,15 @@ async function runPrompt(promptText) {
   })
 }
 
-emit({
-  type: 'init',
+// The real init nests its fields under `init` and carries no mcp_servers: the
+// tool surface reaches the model lazily through the MCP server instead.
+emitEnvelope('init', {
   conversation_id: conversationId,
-  version: 'fake-agy 0.1.0',
-  mcp_servers: [{ name: 'dsh-harness', status: 'connected' }],
+  init: {
+    cwd: process.cwd(),
+    tools: ['call_mcp_tool', 'run_command', 'view_file', 'write_to_file', 'read_file', 'finish', 'wait'],
+    permission_mode: 'request-review',
+  },
 })
 
 /** stdin: NDJSON user events. */
@@ -267,7 +298,7 @@ process.stdin.on('data', (chunk) => {
         : String(content ?? '')
       queue = queue.then(() => runPrompt(text)).catch((error) => {
         process.stderr.write(`fake-agy: ${error?.message ?? error}\n`)
-        emit({ type: 'result', conversation_id: conversationId, status: 'ERROR', response: String(error?.message ?? error), num_turns: 1, duration_seconds: 0 })
+        emitEnvelope('result', { conversation_id: conversationId, status: 'ERROR', response: String(error?.message ?? error), num_turns: 1, duration_seconds: 0 })
       })
     }
     // Unknown events (e.g. interrupt) are ignored, like the real CLI's tolerance.
