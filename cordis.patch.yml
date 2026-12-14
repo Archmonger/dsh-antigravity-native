@@ -1,0 +1,14 @@
+# Antigravity Agent provider for DeepSeek Harness.
+#
+# This row only registers the `antigravity-agent` provider route; nothing is
+# disabled and no other provider is touched. Pick it per agent by provider id,
+# or set `agent-default-model` to `{ provider: antigravity-agent, model: <id> }`.
+#
+# Authentication belongs to your own Antigravity CLI installation: run `agy`
+# once in a terminal and sign in with your Google account. This plugin never
+# reads Antigravity's credential files and never speaks to Google on agy's
+# behalf.
+- insert:
+    - id: antigravity-agent
+      name: 'dsh-antigravity-agent'
+      inject: [llm]

@@ -1,0 +1,148 @@
+/** Unit tests for the event-to-chunk translator. */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Turn } from '../lib/turn.js'
+import { PendingTools } from '../lib/tools.js'
+
+const TOOLS = [{ name: 'bash' }, { name: 'read_file' }]
+
+function harness(sessionOverrides = {}) {
+  const session = {
+    usageSnapshot: () => ({ inputTokens: 0, outputTokens: 0 }),
+    ...sessionOverrides,
+  }
+  const pending = new PendingTools()
+  const turn = new Turn({ tools: TOOLS, pending, session })
+  return { turn, pending, session }
+}
+
+test('text deltas stream as blocks and close on step DONE', () => {
+  const { turn } = harness()
+  const chunks = []
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'Hello ' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'world' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'DONE' }))
+  assert.deepEqual(chunks.map((chunk) => chunk.type), ['block-start', 'text-delta', 'text-delta', 'block-end'])
+  assert.equal(chunks[0].blockType, 'text')
+  assert.equal(chunks.at(-1).block.text, 'Hello world')
+  assert.equal(turn.replyBlocks.length, 1)
+})
+
+test('a resent full block is treated as cumulative, not duplicated', () => {
+  const { turn } = harness()
+  const chunks = []
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'Hello' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'Hello world' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'DONE' }))
+  const deltas = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text)
+  assert.deepEqual(deltas, ['Hello', ' world'])
+  assert.equal(chunks.at(-1).block.text, 'Hello world')
+})
+
+test('an eager tool announcement emits a tool-call chunk and expects the call', () => {
+  const { turn, pending } = harness()
+  const chunks = turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'ACTIVE',
+    tool_info: { name: 'mcp_dsh-harness_bash', parameters: { command: 'ls' } },
+  })
+  const call = chunks.find((chunk) => chunk.type === 'block-end').block
+  assert.equal(call.type, 'tool-call')
+  assert.equal(call.name, 'bash')
+  assert.equal(JSON.parse(call.arguments).command, 'ls')
+  assert.equal(turn.calledTools, true)
+  assert.equal(pending.busy, true, 'the announcement must park a waiting call')
+})
+
+test('a lazy dispatcher announcement parses the real tool name', () => {
+  const { turn } = harness()
+  const chunks = turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'ACTIVE',
+    tool_info: { name: 'call_mcp_tool', parameters: { serverName: 'dsh-harness', toolName: 'read_file', arguments: { path: '/tmp/x' } } },
+  })
+  const call = chunks.find((chunk) => chunk.type === 'block-end').block
+  assert.equal(call.name, 'read_file')
+})
+
+test('built-in and unknown tools are skipped', () => {
+  const { turn } = harness()
+  const chunks = turn.push({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'read_url', parameters: {} } })
+  assert.equal(chunks.length, 0)
+  assert.equal(turn.calledTools, false)
+})
+
+test('completion echoes do not re-announce', () => {
+  const { turn } = harness()
+  turn.push({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'mcp_dsh-harness_bash', parameters: {} } })
+  const echo = turn.push({ type: 'step_update', step_type: 'tool', state: 'DONE', tool_info: { name: 'mcp_dsh-harness_bash', output: { content: [] } } })
+  assert.equal(echo.filter((chunk) => chunk.type === 'block-end').length, 0)
+  assert.equal(turn.replyBlocks.filter((block) => block.type === 'tool-call').length, 1)
+})
+
+test('quiescence finishes the step with tool-calls and a usage chunk', () => {
+  const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 10, outputTokens: 5 }) })
+  turn.push({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'mcp_dsh-harness_bash', parameters: {} } })
+  const chunks = turn.push({ _quiesce: true })
+  assert.deepEqual(chunks.map((chunk) => chunk.type), ['usage', 'finish'])
+  assert.deepEqual(chunks[1].reason, { kind: 'tool-calls' })
+  // A second quiesce is inert.
+  assert.equal(turn.push({ _quiesce: true }).length, 0)
+})
+
+test('quiescence without a tool announcement is inert', () => {
+  const { turn } = harness()
+  turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'hi' })
+  assert.equal(turn.push({ _quiesce: true }).length, 0)
+})
+
+test('a result finishes with stop and publishes usage', () => {
+  const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 100, outputTokens: 20 }) })
+  const chunks = turn.push({ type: 'result', status: 'SUCCESS', usage: {} })
+  assert.deepEqual(chunks.map((chunk) => chunk.type), ['usage', 'finish'])
+  assert.deepEqual(chunks[1].reason, { kind: 'stop' })
+  assert.equal(turn.push({ type: 'result', status: 'SUCCESS' }).length, 0, 'a second result is inert')
+})
+
+test('max_tokens finish reason is surfaced', () => {
+  const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 1, outputTokens: 1 }) })
+  const chunks = turn.push({ type: 'result', status: 'SUCCESS', stop_reason: 'max_tokens' })
+  assert.deepEqual(chunks.at(-1).reason, { kind: 'max-tokens' })
+})
+
+test('empty usage publishes no usage chunk', () => {
+  const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 0, outputTokens: 0 }) })
+  const chunks = turn.push({ type: 'result', status: 'SUCCESS' })
+  assert.deepEqual(chunks.map((chunk) => chunk.type), ['finish'])
+})
+
+test('init verifies the harness MCP server connected', () => {
+  const { turn } = harness()
+  turn.push({ type: 'init', mcp_servers: [{ name: 'dsh-harness', status: 'connected' }] })
+  assert.throws(
+    () => harness().turn.push({ type: 'init', mcp_servers: [{ name: 'dsh-harness', status: 'failed' }] }),
+    /did not connect/,
+  )
+  // Builds that do not report servers are accepted; the live spike verifies.
+  harness().turn.push({ type: 'init' })
+})
+
+test('unknown events produce no chunks', () => {
+  const { turn } = harness()
+  assert.equal(turn.push({ type: 'step_update', step_type: 'user_input', state: 'DONE' }).length, 0)
+  assert.equal(turn.push({ type: 'something_new' }).length, 0)
+})
+
+test('a step type change closes an open text block', () => {
+  const { turn } = harness()
+  const chunks = []
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'thinking out loud' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'mcp_dsh-harness_bash', parameters: {} } }))
+  // The tool announcement closes the text block and opens a tool-call block of
+  // its own; only the text close is under test here.
+  const closed = chunks.filter((chunk) => chunk.type === 'block-end' && chunk.block?.type === 'text')
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].block.text, 'thinking out loud')
+})

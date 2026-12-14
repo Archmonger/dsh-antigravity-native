@@ -1,0 +1,90 @@
+/** Unit tests for the environment helpers and the durable stores. */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, chmodSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { childEnv, which } from '../lib/env.js'
+import { RecordStore, loadCachedModels, saveCachedModels } from '../lib/store.js'
+
+const HOME = mkdtempSync(join(tmpdir(), 'dsh-agy-env-'))
+process.env.DSH_HOME = HOME
+
+test('childEnv sets the socket only when given one', () => {
+  const withSocket = childEnv('/tmp/x.sock')
+  assert.equal(withSocket.DSH_ANTIGRAVITY_SOCKET, '/tmp/x.sock')
+  const without = childEnv(undefined)
+  assert.equal('DSH_ANTIGRAVITY_SOCKET' in without, false)
+  // The rest of the environment is inherited untouched.
+  assert.equal(withSocket.PATH, process.env.PATH)
+})
+
+test('which finds executables on PATH and rejects the rest', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-agy-bin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const script = join(dir, 'mytool')
+  writeFileSync(script, '#!/bin/sh\nexit 0\n')
+  chmodSync(script, 0o755)
+  const found = which('mytool', { PATH: dir })
+  assert.equal(found, script)
+  assert.equal(which('missing-tool', { PATH: dir }), undefined)
+  assert.equal(which(script), script, 'absolute paths are accepted when executable')
+  const notExecutable = join(dir, 'plain')
+  writeFileSync(notExecutable, 'data')
+  assert.equal(which(notExecutable, { PATH: dir }), undefined)
+})
+
+test('RecordStore round-trips records and deletes', () => {
+  const store = new RecordStore()
+  store.set('s1', { conversationId: 'c1', seen: [{ role: 'user', hash: 'h' }], interrupted: false })
+  store.set('s2', { conversationId: 'c2', seen: [], interrupted: true })
+  store.close()
+  const reopened = new RecordStore()
+  assert.equal(reopened.get('s1').conversationId, 'c1')
+  assert.equal(reopened.get('s2').interrupted, true)
+  reopened.delete('s2')
+  reopened.close()
+  const third = new RecordStore()
+  assert.equal(third.get('s1').conversationId, 'c1')
+  assert.equal(third.get('s2'), undefined)
+  third.close()
+})
+
+test('RecordStore merges with a sibling instance instead of clobbering', () => {
+  const a = new RecordStore()
+  a.set('shared', { conversationId: 'from-a', seen: [] })
+  a.close()
+  const b = new RecordStore()
+  b.set('other', { conversationId: 'from-b', seen: [] })
+  b.close()
+  const merged = new RecordStore()
+  assert.equal(merged.get('shared').conversationId, 'from-a')
+  assert.equal(merged.get('other').conversationId, 'from-b')
+  merged.close()
+})
+
+test('RecordStore ignores malformed and stale records', () => {
+  const store = new RecordStore()
+  store.close()
+  writeFileSync(join(HOME, 'state', 'antigravity-agent', 'sessions.json'), JSON.stringify({
+    version: 1,
+    sessions: {
+      good: { conversationId: 'c', seen: [{ role: 'user', hash: 'h' }], at: Date.now() },
+      bad: { seen: [] },
+      stale: { conversationId: 'c', seen: [], at: Date.now() - 40 * 24 * 60 * 60 * 1000 },
+    },
+  }))
+  const reopened = new RecordStore()
+  assert.equal(reopened.get('good').conversationId, 'c')
+  assert.equal(reopened.get('bad'), undefined)
+  assert.equal(reopened.get('stale'), undefined)
+  reopened.close()
+})
+
+test('model cache round-trips and expires', (t) => {
+  const models = [{ id: 'm1', name: 'M1' }]
+  saveCachedModels(models)
+  assert.deepEqual(loadCachedModels(), models)
+  assert.equal(loadCachedModels(-1), undefined, 'a negative max age expires everything')
+  t.after(() => rmSync(join(HOME, 'state', 'antigravity-agent'), { recursive: true, force: true }))
+})

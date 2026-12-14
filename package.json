@@ -1,0 +1,41 @@
+{
+  "name": "dsh-antigravity-agent",
+  "version": "0.1.0",
+  "description": "Antigravity Agent provider for DeepSeek Harness, wrapping the Google Antigravity CLI (agy) headless stream-json protocol. The CLI stays the agent brain; the harness owns tools, history, compaction and UI, and DSH tools reach agy through a per-session MCP bridge.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.14.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "files": [
+    "index.js",
+    "lib/*.js",
+    "lib/*.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "docs/*.md"
+  ],
+  "scripts": {
+    "test": "node --test test/",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}
