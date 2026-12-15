@@ -19,7 +19,7 @@ export const inject = ['llm']
  * @param {object} [config] - the `antigravity-agent` row's config.
  */
 export function apply(ctx, config = {}) {
-  const adapter = new AntigravityAdapter({ config, ctx, log: ctx.logger })
+  const adapter = new AntigravityAdapter({ config, ctx, log: ctx.logger, wire: true })
 
   ctx.effect(() => {
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)

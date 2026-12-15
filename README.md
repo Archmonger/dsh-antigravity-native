@@ -17,11 +17,14 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
 - **The plugin never becomes a third-party client for your credentials.** It
   runs the unmodified `agy` binary you installed and signed in with. Every
   model request is made by agy itself, so a Google account, an enterprise
-  license or a proxy all keep working. The plugin points agy's endpoint at a
-  loopback forwarder (`CLOUD_CODE_URL`) that performs each request through the
-  host's `fetch` inside the current model-call context, so host-level fetch
-  interception, routing and compression plugins see the exact wire traffic
-  without any provider-specific integration.
+  license or a proxy all keep working. The registered provider exposes the
+  DSH request as standard OpenAI Chat Completions on a loopback server and
+  sends it through the host's `fetch` inside the current model-call context.
+  Host-level fetch/LLM middleware (compaction, routing, logging, etc.) can
+  inspect and rewrite the request; the loopback server then feeds the
+  (possibly rewritten) result to agy and converts its stream back into
+  Chat Completions. This keeps third-party context managers and compression
+  plugins working without provider-specific integration.
 - **The harness owns tools, history, compaction and UI.** agy's built-in
   tools are denied at launch; the harness's tools are exposed to agy through
   a per-session MCP bridge (an owner-only Unix socket this process serves,
@@ -235,6 +238,10 @@ conversation, and a failed or aborted compaction must not leave the live agy
 conversation ahead of the DSH surface. Side calls do not modify the persisted
 conversation record. A changed tool surface retires the live process and
 resumes the recorded agy conversation so the MCP catalog is registered fresh.
+The same isolation applies behind the OpenAI wire: middleware-rewritten
+history is fed to the core as the current request, and wire-mode fingerprints
+ignore representational message tags added by middleware while still passing
+them through to the model.
 Trailing harness-injected user-role context (runtime context, skill catalogs,
 notices, reminders) is kept in the history side rather than mistaken for the
 human's current request; developer tool-registry additions/removals are
@@ -254,7 +261,10 @@ speak both wire protocols (`scripts/fake-agy.mjs`, `scripts/fake-agy-acp.mjs`),
 including the park/resume loop (and later turns after it), ACP and stream-json
 resume, stale-resume fallback, history edits, system-prompt replays, the
 permission gate, MCP config install/restore, and chunked replay of large
-histories/requests.
+histories/requests. Wire-mode tests cover OpenAI Chat Completions round trips,
+tools and tool calls, images, host middleware request/response rewrites,
+compression middleware, and bili-style middleware that merges roles or strips
+headers and top-level fields.
 
 ## Attribution
 

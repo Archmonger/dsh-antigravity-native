@@ -1,0 +1,508 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { AntigravityAdapter } from '../lib/adapter.js'
+import { buildWireRequest, openAiResponseChunks, wireToDshOptions } from '../lib/openai-wire.js'
+
+const FAKE_AGY = fileURLToPath(new URL('../scripts/fake-agy.mjs', import.meta.url))
+
+const ENV_KEYS = [
+  'DSH_HOME',
+  'FAKE_AGY_SCENARIO',
+  'FAKE_AGY_STATE',
+  'FAKE_AGY_TOOL',
+  'FAKE_AGY_TOOL_ARGS',
+  'FAKE_AGY_PROMPTS',
+  'FAKE_AGY_TOOL_RESULTS',
+  'FAKE_AGY_STARTUPS',
+  'FAKE_AGY_TICK_MS',
+  'ANTIGRAVITY_GEMINI_DIR',
+]
+
+function sandbox(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-wire-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const saved = {}
+  for (const key of ENV_KEYS) saved[key] = process.env[key]
+  t.after(() => {
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  })
+  process.env.DSH_HOME = join(dir, 'dsh-home')
+  process.env.FAKE_AGY_STATE = join(dir, 'agy-state')
+  process.env.FAKE_AGY_PROMPTS = join(dir, 'agy-prompts.ndjson')
+  process.env.FAKE_AGY_STARTUPS = join(dir, 'agy-startups.ndjson')
+  process.env.FAKE_AGY_TICK_MS = '1'
+  process.env.ANTIGRAVITY_GEMINI_DIR = join(dir, 'gemini-home')
+  return {
+    dir,
+    config: (extra = {}) => ({
+      executable: FAKE_AGY,
+      mcpConfigPath: join(dir, 'mcp_config.json'),
+      parkQuiesceMs: 120,
+      transport: 'stream-json',
+      models: [{ id: 'gemini-test', name: 'Gemini Test' }],
+      ...extra,
+    }),
+    prompts: () => {
+      if (!existsSync(process.env.FAKE_AGY_PROMPTS)) return []
+      return readFileSync(process.env.FAKE_AGY_PROMPTS, 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line))
+    },
+    startups: () => {
+      if (!existsSync(process.env.FAKE_AGY_STARTUPS)) return []
+      return readFileSync(process.env.FAKE_AGY_STARTUPS, 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line))
+    },
+  }
+}
+
+const text = (value) => [{ type: 'text', text: value }]
+const user = (value, source) => ({ role: 'user', content: text(value), ...(source ? { source } : {}) })
+const assistant = (value, extra = {}) => ({
+  role: 'assistant',
+  content: text(value),
+  source: { kind: 'model', provider: 'antigravity-agent' },
+  ...extra,
+})
+
+test('OpenAI wire roundtrip keeps every message, tool call, source and metadata', async () => {
+  const toolHistory = {
+    tools: [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: {} } }],
+    updates: [{ messageId: 'm1', additions: [{ name: 'bash' }] }],
+  }
+  const options = {
+    provider: 'antigravity-agent',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'high',
+    sessionId: 'session-wire',
+    purpose: 'compaction',
+    system: 'top-level-system',
+    tools: [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: { path: { type: 'string' } } } }],
+    toolHistory,
+    temperature: 0.2,
+    maxTokens: 1234,
+    stop: ['STOP'],
+    messages: [
+      { role: 'system', content: text('leading-system') },
+      { role: 'developer', content: text('developer-registry') },
+      user('prior user'),
+      {
+        role: 'assistant',
+        source: { kind: 'model', provider: 'other-model' },
+        content: [
+          { type: 'reasoning', text: 'thought' },
+          { type: 'text', text: 'calling tool' },
+          { type: 'tool-call', id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
+        ],
+      },
+      { role: 'tool', toolCallId: 'call_1', isError: true, content: text('tool failed') },
+      user('hidden runtime', { kind: 'runtime-context', form: 'snapshot', slot: 's1' }),
+      { role: 'user', content: text('ambient'), source: { kind: 'time-context' } },
+      user('current user'),
+    ],
+  }
+  const { body, headers } = await buildWireRequest(options)
+  assert.equal(body.model, 'gemini-4-neon')
+  assert.equal(body.messages[0].role, 'system')
+  assert.ok(body.messages[0].content.includes('top-level-system'))
+  assert.equal(body.messages[1].role, 'system')
+  assert.ok(body.messages[1].content.includes('leading-system'))
+  assert.equal(body.messages[2].role, 'developer')
+  assert.equal(body.messages.filter((m) => m.role === 'system' || m.role === 'developer').length, 3)
+  assert.equal(body.messages.filter((m) => m.role !== 'system' && m.role !== 'developer').length, 6)
+  assert.equal(body.tool_history.tools[0].name, 'bash')
+  assert.equal(headers['x-dsh-session-id'], 'session-wire')
+  assert.equal(headers['x-dsh-purpose'], 'compaction')
+
+  const restored = wireToDshOptions(body, headers)
+  assert.equal(restored.sessionId, 'session-wire')
+  assert.equal(restored.purpose, 'compaction')
+  assert.equal(restored.model, 'gemini-4-neon')
+  assert.equal(restored.reasoningEffort, 'high')
+  assert.equal(restored.provider, 'antigravity-agent')
+  assert.deepEqual(restored.toolHistory, toolHistory)
+  assert.equal(restored.tools[0].name, 'read_file')
+  assert.equal(restored.messages.length, 9)
+  assert.equal(restored.messages[0].role, 'system')
+  assert.equal(restored.messages[1].role, 'system')
+  assert.equal(restored.messages[2].role, 'developer')
+  assert.deepEqual(restored.messages[3].content, text('prior user'))
+  const restoredAssistant = restored.messages[4]
+  assert.equal(restoredAssistant.source.provider, 'other-model')
+  assert.deepEqual(restoredAssistant.content.map((block) => block.type), ['reasoning', 'text', 'tool-call'])
+  assert.equal(restoredAssistant.content[2].arguments, '{"path":"a.txt"}')
+  const restoredTool = restored.messages[5]
+  assert.equal(restoredTool.role, 'tool')
+  assert.equal(restoredTool.toolCallId, 'call_1')
+  assert.equal(restoredTool.isError, true)
+  const hidden = restored.messages[6]
+  assert.deepEqual(hidden.source, { kind: 'runtime-context', form: 'snapshot', slot: 's1' })
+  assert.equal(restored.messages[7].source.kind, 'time-context')
+  assert.equal(restored.messages[8].content[0].text, 'current user')
+  assert.equal(body.user, 'session-wire')
+})
+
+test('OpenAI wire roundtrip preserves deferred tool loading', async () => {
+  const { body } = await buildWireRequest({
+    model: 'gemini-test',
+    tools: [
+      { name: 'lazy_tool', description: 'loaded on demand', parameters: { type: 'object', properties: {} }, deferLoading: true },
+    ],
+    messages: [user('hello')],
+  })
+  assert.equal(body.tools[0].deferLoading, true)
+  const options = wireToDshOptions(body)
+  assert.equal(options.tools[0].deferLoading, true)
+})
+
+test('OpenAI SSE decoder accepts CRLF event separators', async () => {
+  const encoder = new TextEncoder()
+  const events = [
+    'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\r\n\r\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}}\r\n\r\n',
+    'data: [DONE]\r\n\r\n',
+  ]
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const event of events) controller.enqueue(encoder.encode(event))
+      controller.close()
+    },
+  })
+  const response = new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+  const chunks = []
+  for await (const chunk of openAiResponseChunks(response)) chunks.push(chunk)
+  const textChunk = chunks.find((chunk) => chunk.type === 'text-delta')
+  assert.equal(textChunk?.text, 'hello')
+  const usage = chunks.find((chunk) => chunk.type === 'usage')
+  assert.equal(usage?.usage.inputTokens, 7)
+  assert.equal(usage?.usage.outputTokens, 2)
+  assert.equal(chunks.at(-1)?.type, 'finish')
+})
+
+test('image blocks become data URLs and survive wire roundtrip', async () => {
+  const ctx = { attachments: { readImage: async () => ({ mediaType: 'image/png', data: Buffer.from('image') }) } }
+  const options = {
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look:' },
+        { type: 'image', attachment: { attachmentId: 'a1', mediaType: 'image/png', name: 'pic.png', bytes: 5 } },
+      ],
+    }],
+  }
+  const { body } = await buildWireRequest(options, (attachment) => ctx.attachments.readImage(attachment))
+  const restored = wireToDshOptions(body)
+  assert.equal(restored.messages[0].content[0].text, 'look:')
+  assert.equal(restored.messages[0].content[1].type, 'image')
+  assert.equal(restored.messages[0].content[1].attachment.mediaType, 'image/png')
+  assert.equal(restored.messages[0].content[1].attachment.data, Buffer.from('image').toString('base64'))
+})
+
+test('wire mode sends standard OpenAI wire through host fetch, applies middleware rewrites, and reaches agy', async (t) => {
+  const { config, prompts } = sandbox(t)
+  const captured = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const target = String(url)
+    if (!target.endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    captured.push({ url: target, init, body })
+    // A generic request middleware: append a system note and rewrite the
+    // current user message, leaving all other standard fields intact.
+    body.messages[0].content = `${body.messages[0].content}\n[WIRE-MIDDLEWARE]`
+    const last = body.messages[body.messages.length - 1]
+    last.content = `${last.content}\n[REWRITTEN-BY-MIDDLEWARE]`
+    const response = await originalFetch(url, { ...init, body: JSON.stringify(body) })
+    // Also simulate a middleware that modifies the streamed response.
+    const original = await response.text()
+    const modified = original.replace('Echo:', 'MiddlewareEcho:')
+    return new Response(modified, {
+      status: response.status,
+      headers: { ...Object.fromEntries(response.headers), 'content-type': 'text/event-stream' },
+    })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-wire-e2e',
+    messages: [
+      { role: 'system', content: text('system prompt') },
+      { role: 'developer', content: text('<tool-registry><tool name="bash" /></tool-registry>') },
+      user('older user message'),
+      assistant('older assistant reply'),
+      user('hidden runtime notice', { kind: 'runtime-context' }),
+      user('hello agy'),
+    ],
+    tools: [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } } } }],
+  })) chunks.push(chunk)
+
+  assert.equal(captured.length, 1)
+  assert.match(captured[0].url, /^http:\/\/127\.0\.0\.1:\d+\/v1\/chat\/completions$/)
+  assert.equal(captured[0].body.messages.filter((m) => m.role === 'system' || m.role === 'developer').length, 2)
+  assert.equal(captured[0].body.messages.filter((m) => m.role !== 'system' && m.role !== 'developer').length, 4)
+  assert.match(captured[0].body.messages[0].content, /WIRE-MIDDLEWARE/)
+  assert.match(captured[0].body.messages.at(-1).content, /REWRITTEN-BY-MIDDLEWARE/)
+
+  const prompt = prompts().map((entry) => entry.prompt).join('\n')
+  assert.match(prompt, /system prompt/)
+  assert.match(prompt, /tool-registry/)
+  assert.match(prompt, /older user message/)
+  assert.match(prompt, /older assistant reply/)
+  assert.match(prompt, /hidden runtime notice/)
+  assert.match(prompt, /hello agy/)
+  assert.match(prompt, /WIRE-MIDDLEWARE/)
+  assert.match(prompt, /REWRITTEN-BY-MIDDLEWARE/)
+  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text.includes('MiddlewareEcho:')))
+  assert.ok(chunks.some((chunk) => chunk.type === 'finish'))
+})
+
+test('wire mode honors a middleware that compacts the wire history into a summary', async (t) => {
+  const { config, prompts } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    const compacted = body.messages.find((m) => typeof m.content === 'string' && m.content.includes('older user message'))
+    if (compacted) {
+      const index = body.messages.indexOf(compacted)
+      body.messages.splice(index, 2, {
+        role: 'user',
+        content: '[COMPACTED-SUMMARY: older user asked A, older assistant answered B]',
+      })
+    }
+    return originalFetch(url, { ...init, body: JSON.stringify(body) })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  for await (const _chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-compacted-wire',
+    messages: [
+      { role: 'system', content: text('system prompt') },
+      user('older user message'),
+      assistant('older assistant reply'),
+      user('current question'),
+    ],
+  })) {
+    // consume
+  }
+  const prompt = prompts().map((entry) => entry.prompt).join('\n')
+  assert.match(prompt, /COMPACTED-SUMMARY/)
+  assert.match(prompt, /current question/)
+  assert.doesNotMatch(prompt, /older user message/)
+  assert.doesNotMatch(prompt, /older assistant reply/)
+})
+
+test('wire mode serves a middleware compaction summary call without disturbing the session', async (t) => {
+  const { config, prompts } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    if (body.stream === false) return originalFetch(url, init)
+    seen.push(body)
+    const summaryResponse = await originalFetch(url, {
+      ...init,
+      headers: { ...init.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: body.model,
+        stream: false,
+        max_tokens: 64,
+        messages: [
+          { role: 'system', content: 'Summarize the conversation.' },
+          { role: 'user', content: 'older user message / older assistant reply' },
+        ],
+      }),
+    })
+    const summaryJson = await summaryResponse.json()
+    const summary = summaryJson.choices?.[0]?.message?.content ?? ''
+    body.messages = body.messages.filter((m) => m.role === 'system' || m.content === 'current question')
+    body.messages.push({ role: 'user', content: `SUMMARY: ${summary}` })
+    return originalFetch(url, { ...init, body: JSON.stringify(body) })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  for await (const _chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-wire-summary-sidecall',
+    messages: [
+      { role: 'system', content: text('system prompt') },
+      user('older user message'),
+      assistant('older assistant reply'),
+      user('current question'),
+    ],
+  })) {
+    // consume
+  }
+  const prompt = prompts().map((entry) => entry.prompt).join('\n')
+  assert.match(prompt, /SUMMARY: Echo:/)
+  assert.match(prompt, /current question/)
+  assert.equal(seen.length, 1)
+})
+
+test('wire mode preserves a tool call and its result across the wire role slots', async (t) => {
+  const { config, prompts } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    captured = JSON.parse(init.body)
+    return originalFetch(url, init)
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-tool-wire',
+    messages: [
+      user('run a command'),
+      {
+        role: 'assistant',
+        source: { kind: 'model', provider: 'antigravity-agent' },
+        content: [{ type: 'tool-call', id: 'call_9', name: 'bash', arguments: '{"command":"echo hi"}' }],
+      },
+      { role: 'tool', toolCallId: 'call_9', content: text('hi\n') },
+      user('What happened?'),
+    ],
+    tools: [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } } } }],
+  })) chunks.push(chunk)
+  assert.ok(captured.messages.length >= 2, `captured messages: ${JSON.stringify(captured.messages)}`)
+  const assistantCall = captured.messages.find((m) => m.role === 'assistant')
+  assert.ok(Array.isArray(assistantCall.tool_calls), `captured messages: ${JSON.stringify(captured.messages)}`)
+  assert.equal(assistantCall.tool_calls[0].id, 'call_9')
+  assert.equal(assistantCall.tool_calls[0].function.name, 'bash')
+  assert.equal(assistantCall.tool_calls[0].function.arguments, '{"command":"echo hi"}')
+  const toolMessage = captured.messages.find((m) => m.role === 'tool')
+  assert.equal(toolMessage.tool_call_id, 'call_9')
+  assert.equal(toolMessage.content, 'hi\n')
+  const prompt = prompts().map((entry) => entry.prompt).join('\n')
+  assert.match(prompt, /run a command/)
+  assert.match(prompt, /echo hi/)
+  assert.match(prompt, /What happened/)
+})
+
+test('wire mode survives a bili-style middleware that merges roles and strips headers/top-level fields', async (t) => {
+  const { config, prompts, startups } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    // Bili moves developer messages into the leading system message, removes
+    // custom headers/top-level fields, and tags text content.
+    const developer = body.messages.find((m) => m.role === 'developer')
+    if (developer) {
+      body.messages[0].content += `\n\n${developer.content}`
+      body.messages = body.messages.filter((m) => m.role !== 'developer')
+    }
+    delete body.tool_history
+    for (const message of body.messages) {
+      if (typeof message.content === 'string' && message.role !== 'system') {
+        message.content = `<acp tokens="1" type="text">m00001</acp>\n${message.content}`
+      }
+    }
+    const headers = { ...init.headers }
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase().startsWith('x-dsh-')) delete headers[key]
+    }
+    return originalFetch(url, { ...init, headers, body: JSON.stringify(body) })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const tools = [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } } } }]
+  const messages = [
+    { role: 'system', content: text('system prompt') },
+    { role: 'developer', content: text('developer registry') },
+    user('first'),
+  ]
+  let firstReply = ''
+  for await (const chunk of adapter.stream({ provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-stripped', messages, tools })) {
+    if (chunk.type === 'text-delta') firstReply += chunk.text
+  }
+  for await (const _chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-stripped',
+    messages: [...messages, assistant(firstReply), user('second')],
+    tools,
+  })) {
+    // consume
+  }
+  assert.equal(startups().length, 1, `startups=${JSON.stringify(startups())} prompts=${JSON.stringify(prompts())}`)
+  const prompt = prompts().map((entry) => entry.prompt).join('\n')
+  assert.match(prompt, /system prompt/)
+  assert.match(prompt, /developer registry/)
+  assert.match(prompt, /<acp tokens="1" type="text">m00001<\/acp>/)
+  assert.match(prompt, /second/)
+})
+
+test('wire mode completes a full fake-agy tool round and parks/resumes inside the core', async (t) => {
+  const { config, prompts } = sandbox(t)
+  process.env.FAKE_AGY_SCENARIO = 'tool'
+  process.env.FAKE_AGY_TOOL_ARGS = JSON.stringify({ command: 'ls' })
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const tools = [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }]
+  const first = []
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-tool-loop',
+    messages: [user('run ls')],
+    tools,
+  })) first.push(chunk)
+  const callChunk = first.find((chunk) => chunk.type === 'block-end' && chunk.block?.type === 'tool-call')
+  assert.ok(callChunk, `first chunks: ${JSON.stringify(first)}`)
+  assert.equal(callChunk.block.name, 'bash')
+  assert.equal(callChunk.block.arguments, '{"command":"ls"}')
+
+  const second = []
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-tool-loop',
+    messages: [
+      user('run ls'),
+      {
+        role: 'assistant',
+        source: { kind: 'model', provider: 'antigravity-agent' },
+        content: [callChunk.block],
+      },
+      { role: 'tool', toolCallId: callChunk.block.id, content: text('ls output') },
+    ],
+    tools,
+  })) second.push(chunk)
+  const secondText = second.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join('')
+  assert.ok(secondText.includes('Done after running bash.'), JSON.stringify(second))
+  assert.ok(second.some((chunk) => chunk.type === 'finish'))
+  assert.ok(prompts().length >= 2)
+})
