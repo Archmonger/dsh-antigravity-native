@@ -11,7 +11,9 @@
  * - one turn per `session/prompt`: `agent_thought_chunk` notifications (the
  *   thinking the stream-json transport never carries), `agent_message_chunk`,
  *   `tool_call` / `tool_call_update`, and one terminal response with
- *   conversation-cumulative usage;
+ *   conversation-cumulative usage, preceded — as the real agy does every few
+ *   seconds — by `usage_update` notifications carrying `used`/`size` plus the
+ *   same cumulative report under `_meta.antigravity.turnUsage`;
  * - the permission gate: `session/request_permission` before a harness tool
  *   dispatch, answered by the client;
  * - the MCP client side: when a scenario calls a harness tool it connects to
@@ -149,10 +151,23 @@ function requestPermission(toolCall) {
 
 const USAGE = { inputTokens: 600, outputTokens: 41, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 9, totalTokens: 641 }
 const THOUGHT_USAGE = { inputTokens: 100, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 7, totalTokens: 120 }
+/** Cumulative across the fake conversation, like the real agent's reports. */
+const cumulative = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 }
+
+/** Push one mid-turn `usage_update`, mirroring agy's live context report. */
+function usageUpdate(patch) {
+  for (const key of Object.keys(patch)) cumulative[key] += patch[key]
+  update('usage_update', {
+    used: cumulative.inputTokens + cumulative.cachedReadTokens,
+    size: 1048576,
+    _meta: { antigravity: { turnUsage: { ...cumulative } } },
+  })
+}
 
 async function runPrompt(id) {
   thought('Thinking about the request.', 'step-1')
   await sleep(TICK_MS)
+  usageUpdate(THOUGHT_USAGE)
   if (SCENARIO === 'tool') {
     const toolCall = {
       toolCallId: 'call-1',
@@ -178,6 +193,7 @@ async function runPrompt(id) {
       status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: JSON.stringify(result) } }],
     })
+    usageUpdate({ inputTokens: USAGE.inputTokens - cumulative.inputTokens, outputTokens: USAGE.outputTokens - cumulative.outputTokens, thoughtTokens: USAGE.thoughtTokens - cumulative.thoughtTokens, totalTokens: USAGE.totalTokens - cumulative.totalTokens })
     message(`Done after running ${TOOL}.`, 'step-3')
     reply(id, { stopReason: 'end_turn', usage: USAGE })
     return

@@ -215,6 +215,41 @@ test('a harness tool announcement parks the turn on quiescence', async (t) => {
   await session.stop()
 })
 
+test('usage_update streams mid-turn and dedupes with the terminal result', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const collected = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  feedUpdate(stdout, 'usage_update', { used: 0, size: 1048576 })
+  feedUpdate(stdout, 'usage_update', {
+    used: 10422,
+    size: 1048576,
+    _meta: { antigravity: { turnUsage: { inputTokens: 12437, outputTokens: 587, cachedReadTokens: 7568, cachedWriteTokens: 0, thoughtTokens: 313, totalTokens: 20592 } } },
+  })
+  await until(() => collected.some((event) => event.type === 'usage'))
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  stdout.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: promptId,
+      result: { stopReason: 'end_turn', usage: { inputTokens: 12437, outputTokens: 587, cachedReadTokens: 7568, cachedWriteTokens: 0, thoughtTokens: 313, totalTokens: 20592 } },
+    })}\n`,
+  )
+  await draining
+  const usageAt = collected.findIndex((event) => event.type === 'usage')
+  const resultAt = collected.findIndex((event) => event.type === 'result')
+  assert.ok(usageAt >= 0 && usageAt < resultAt, 'the mid-turn report arrives before the terminal result')
+  const usage = session.usageSnapshot()
+  assert.equal(usage.inputTokens, 12437, 'the first report is the delta against an empty conversation')
+  assert.equal(usage.outputTokens, 587, 'the terminal result repeats the report: one entry, no double count')
+  assert.equal(usage.cacheReadTokens, 7568)
+  assert.equal(usage.reasoningTokens, 313)
+  await session.stop()
+})
+
 test('per-step usage is the delta against the cumulative report', async (t) => {
   const { session, stdout, written } = await openSession(t)
   const collected = []

@@ -16,6 +16,14 @@ function harness(sessionOverrides = {}) {
   return { turn, pending, session }
 }
 
+test('a mid-turn usage event republishes the snapshot as a live meter chunk', () => {
+  const snapshot = { inputTokens: 12437, outputTokens: 587, totalTokens: 20592, cacheReadTokens: 7568 }
+  const { turn } = harness({ usageSnapshot: () => snapshot })
+  assert.deepEqual(turn.push({ type: 'usage' }), [{ type: 'usage', usage: snapshot }])
+  turn.push({ type: 'result', stop_reason: 'end_turn' })
+  assert.deepEqual(turn.push({ type: 'usage' }), [], 'usage stops streaming once the turn is finished')
+})
+
 test('text deltas stream as blocks and close on step DONE', () => {
   const { turn } = harness()
   const chunks = []
