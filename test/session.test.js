@@ -99,7 +99,7 @@ test('read yields events, detects tool announcements and parks on quiescence', a
   assert.equal(done.done, true)
 })
 
-test('read returns on the terminal result and records usage deltas', async () => {
+test('read returns on the terminal result and reports each call usage', async () => {
   const { agy, child } = session()
   event(child, { type: 'init' })
   const iterator = agy.read(undefined, undefined, [])
@@ -118,8 +118,9 @@ test('read returns on the terminal result and records usage deltas', async () =>
   assert.equal(snapshot.totalTokens, 640)
   assert.equal(snapshot.cacheReadTokens, 100)
 
-  // The adapter resets usage per harness step; the next report is a delta
-  // against the cumulative totals, not against zero.
+  // stream-json reports conversation-cumulative totals. The next result is a
+  // new call; its usage is the delta against the previous cumulative report,
+  // not against zero and not a sum of both reports.
   agy.resetUsage()
   event(child, { type: 'result', status: 'SUCCESS', usage: { input_tokens: 1200, output_tokens: 90, cached_tokens: 100 } })
   await new Promise((resolve) => setTimeout(resolve, 10))
@@ -134,10 +135,10 @@ test('a failed result throws a classified error and ends the read', async () => 
   const iterator = agy.read(undefined, undefined, [])
   await iterator.next()
   event(child, { type: 'result', status: 'ERROR', response: 'Not signed in. Please run agy and sign in.' })
-  const yielded = await iterator.next()
-  assert.equal(yielded.value.type, 'result')
-  assert.equal(agy.outcome.kind, 'error')
   await assert.rejects(iterator.next(), (error) => error.code === 'AUTH')
+  assert.equal(agy.outcome.kind, 'error')
+  const after = await iterator.next()
+  assert.equal(after.done, true, 'the failed generator ends without yielding the result event')
 })
 
 test('a mid-read abort throws AbortError', async () => {
@@ -170,6 +171,19 @@ test('stop closes stdin, escalates to SIGTERM and finishes', async () => {
   assert.equal(agy.ended, true)
   // A second stop is the same promise.
   assert.equal(await agy.stop(), await stopping)
+})
+
+test('buffered stdout is drained before exit finishes the session', async () => {
+  const { agy, child } = session()
+  const iterator = agy.read()
+  event(child, { type: 'init' })
+  assert.equal((await iterator.next()).value.type, 'init')
+  const pending = iterator.next()
+  child.stdout.end(JSON.stringify({ type: 'result', status: 'SUCCESS', response: 'ok' }))
+  child.emit('exit', 0, null)
+  const result = await pending
+  assert.equal(result.value.type, 'result', 'the final buffered result is delivered before the exit becomes an error')
+  assert.equal(result.value.response, 'ok')
 })
 
 test('withTimeout resolves on work or expiry, withDeadline rejects on expiry', async () => {

@@ -2,7 +2,7 @@
  * Antigravity Agent provider for DeepSeek Harness.
  *
  * Registers one LLM route, `antigravity-agent`, served by the user's own
- * Google Antigravity CLI (`agy`) in headless stream-json mode. The design
+ * Google Antigravity CLI (`agy`) in headless mode. The design
  * follows dsh-claude-agent: authentication and the model request stay inside
  * agy, while the harness keeps its own tools, history, compaction and UI.
  *
@@ -28,7 +28,7 @@ export function apply(ctx, config = {}) {
     adapter.catalog.warm()
     return () => {
       registration()
-      void adapter.dispose()
+      return adapter.dispose()
     }
   }, 'antigravity-agent: provider')
 }

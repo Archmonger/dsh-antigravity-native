@@ -1,10 +1,10 @@
 /** Unit tests for the MCP config entry management. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HarnessMcpConfig } from '../lib/mcp-config.js'
+import { HarnessMcpConfig, harnessEntry } from '../lib/mcp-config.js'
 import { SERVER_NAME } from '../lib/tools.js'
 
 function tempFile(t, content) {
@@ -71,4 +71,89 @@ test('install keeps an existing identical entry without rewriting', (t) => {
   assert.equal(readFileSync(path, 'utf8'), content)
   second.uninstall()
   first.uninstall()
+})
+
+test('electron fallback runs the bridge with ELECTRON_RUN_AS_NODE', () => {
+  const entry = harnessEntry(null)
+  assert.equal(entry.command, process.execPath)
+  assert.deepEqual(entry.env, { ELECTRON_RUN_AS_NODE: '1' })
+  assert.equal(entry.timeoutSeconds, -1)
+})
+
+test('a pre-existing identical entry is not sticky after uninstall', (t) => {
+  const path = tempFile(
+    t,
+    JSON.stringify({ mcpServers: { [SERVER_NAME]: harnessEntry('/usr/bin/node') } }, null, 2),
+  )
+  const config = new HarnessMcpConfig(path)
+  assert.equal(config.install(), true)
+  config.uninstall()
+  const parsed = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(parsed.mcpServers[SERVER_NAME], undefined, 'an entry left by a crashed instance is removed')
+})
+
+test('one live owner disposing keeps the entry for the other owner', (t) => {
+  const path = tempFile(t)
+  const first = new HarnessMcpConfig(path)
+  const second = new HarnessMcpConfig(path)
+  assert.equal(first.install(), true)
+  assert.equal(second.install(), true)
+  first.uninstall()
+  assert.ok(JSON.parse(readFileSync(path, 'utf8')).mcpServers[SERVER_NAME], 'the second instance still needs it')
+  second.uninstall()
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).mcpServers[SERVER_NAME], undefined)
+})
+
+test('an unreadable config path is reported and never overwritten', (t) => {
+  const path = tempFile(t)
+  mkdirSync(path)
+  const config = new HarnessMcpConfig(path)
+  assert.equal(config.install(), false)
+  assert.match(config.error ?? '', /cannot read/)
+  assert.equal(existsSync(path), true, 'the path is still the directory we refused to overwrite')
+})
+
+test('removeStale drops an unowned legacy harness entry and keeps unrelated servers', (t) => {
+  const path = tempFile(
+    t,
+    JSON.stringify(
+      {
+        mcpServers: {
+          other: { command: 'x' },
+          [SERVER_NAME]: harnessEntry('/usr/bin/node'),
+        },
+        extra: true,
+      },
+      null,
+      2,
+    ),
+  )
+  const config = new HarnessMcpConfig(path)
+  assert.equal(config.removeStale(), true)
+  const parsed = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual(parsed.mcpServers, { other: { command: 'x' } })
+  assert.equal(parsed.extra, true)
+})
+
+test('removeStale leaves an entry owned by a live instance alone', (t) => {
+  const path = tempFile(t)
+  const live = new HarnessMcpConfig(path)
+  assert.equal(live.install(), true)
+  const cleaner = new HarnessMcpConfig(path)
+  assert.equal(cleaner.removeStale(), false)
+  assert.ok(JSON.parse(readFileSync(path, 'utf8')).mcpServers[SERVER_NAME])
+  live.uninstall()
+})
+
+test('removeStale never deletes a custom bridge entry', (t) => {
+  const path = tempFile(
+    t,
+    JSON.stringify({ mcpServers: { [SERVER_NAME]: { command: 'custom', args: [] } } }),
+  )
+  const config = new HarnessMcpConfig(path)
+  assert.equal(config.removeStale(), false)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).mcpServers[SERVER_NAME], {
+    command: 'custom',
+    args: [],
+  })
 })

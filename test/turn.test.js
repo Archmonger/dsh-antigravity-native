@@ -48,6 +48,40 @@ test('a resent full block is treated as cumulative, not duplicated', () => {
   assert.equal(chunks.at(-1).block.text, 'Hello world')
 })
 
+test('an exact duplicate text resend emits no extra delta', () => {
+  const { turn } = harness()
+  const chunks = []
+  chunks.push(...turn.push({ type: 'message_delta', text: 'Hello', messageId: 'm1' }))
+  chunks.push(...turn.push({ type: 'message_delta', text: 'Hello', messageId: 'm1' }))
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'DONE' }))
+  assert.deepEqual(
+    chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text),
+    ['Hello'],
+  )
+  assert.equal(chunks.at(-1).block.text, 'Hello')
+})
+
+test('each active tool announcement is a call; completion echoes are ignored', () => {
+  const { turn } = harness()
+  const info = { name: 'mcp_dsh-harness_bash', parameters: { command: 'ls' } }
+  const active = () =>
+    turn.push({ type: 'step_update', step_type: 'tool', state: 'ACTIVE', tool_info: info })
+  assert.equal(active().filter((chunk) => chunk.type === 'block-end').length, 1)
+  assert.equal(
+    active().filter((chunk) => chunk.type === 'block-end').length,
+    1,
+    'a second announcement is a second call even with the same name and arguments',
+  )
+  const completion = turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'DONE',
+    tool_info: { ...info, output: { content: [] } },
+  })
+  assert.equal(completion.length, 0, 'a completion echo is not announced as another call')
+  assert.equal(active().filter((chunk) => chunk.type === 'block-end').length, 1, 'a new call after completion announces')
+})
+
 test('an eager tool announcement emits a tool-call chunk and expects the call', () => {
   const { turn, pending } = harness()
   const chunks = turn.push({
@@ -62,6 +96,47 @@ test('an eager tool announcement emits a tool-call chunk and expects the call', 
   assert.equal(JSON.parse(call.arguments).command, 'ls')
   assert.equal(turn.calledTools, true)
   assert.equal(pending.busy, true, 'the announcement must park a waiting call')
+})
+
+test('parallel same-name announcements keep their arguments for out-of-order dispatch', async () => {
+  const { turn, pending } = harness()
+  turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'ACTIVE',
+    tool_info: { name: 'mcp_dsh-harness_1234abcd_read_file', parameters: { path: '/a' } },
+  })
+  turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'ACTIVE',
+    tool_info: { name: 'mcp_dsh-harness_1234abcd_read_file', parameters: { path: '/b' } },
+  })
+  const ids = [...pending.byId.keys()]
+  const callB = pending.call('read_file', { path: '/b' })
+  const callA = pending.call('read_file', { path: '/a' })
+  pending.resolve(ids[0], { content: [{ type: 'text', text: 'A' }] })
+  pending.resolve(ids[1], { content: [{ type: 'text', text: 'B' }] })
+  assert.equal((await callA).content[0].text, 'A')
+  assert.equal((await callB).content[0].text, 'B')
+})
+
+test('agy UI metadata is stripped before emitting and before matching the MCP request', async () => {
+  const { turn, pending } = harness()
+  const chunks = turn.push({
+    type: 'step_update',
+    step_type: 'tool',
+    state: 'ACTIVE',
+    tool_info: {
+      name: 'mcp_dsh-harness_read_file',
+      parameters: { path: '/a', toolSummary: 'Read a' },
+    },
+  })
+  const call = chunks.find((chunk) => chunk.type === 'block-end').block
+  assert.deepEqual(JSON.parse(call.arguments), { path: '/a' })
+  const dispatched = pending.call('read_file', { path: '/a' })
+  pending.resolve(call.id, { content: [{ type: 'text', text: 'A' }] })
+  assert.deepEqual(await dispatched, { content: [{ type: 'text', text: 'A' }] })
 })
 
 test('a lazy dispatcher announcement parses the real tool name', () => {
@@ -142,13 +217,10 @@ test('a result with no reply content ends the turn as an error', () => {
   )
 })
 
-test('a failed prompt result passes through the empty-reply net', () => {
+test('a failed prompt result throws before any finish chunk', () => {
   const { turn } = harness()
-  const chunks = turn.push({ type: 'result', _error: new Error('prompt failed') })
-  assert.ok(
-    chunks.some((chunk) => chunk.type === 'finish'),
-    'the read loop surfaces the _error itself; the net must not mask it',
-  )
+  assert.throws(() => turn.push({ type: 'result', _error: new Error('prompt failed') }), /prompt failed/)
+  assert.equal(turn.finished, false, 'a failed turn is not marked finished')
 })
 
 test('init verifies the harness MCP server connected', () => {

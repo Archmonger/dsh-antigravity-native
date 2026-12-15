@@ -2,11 +2,11 @@
 //
 // It makes REAL Antigravity calls through your own `agy` login and therefore
 // spends tokens against your Google account. It uses a temporary DSH_HOME so
-// it does not touch your real provider state. The one thing it does touch
-// outside the temp dir is ~/.gemini/config/mcp_config.json: agy discovers MCP
-// servers only from that global file, so the harness entry is installed there
-// while the smoke runs and restored byte-for-byte afterwards (the adapter's
-// dispose does this; the same file is used in production).
+// it does not touch your real provider state. The default ACP transport
+// registers the MCP bridge per session; when the stream-json transport is
+// selected, agy discovers MCP servers only from its global config file, so the
+// harness entry is installed in the Gemini directory's mcp_config.json while
+// the smoke runs and removed again on dispose.
 //
 //   npm run smoke
 //   AGY_MODEL=gemini-3-pro npm run smoke

@@ -1,7 +1,16 @@
 /** Unit tests for the tool-name mapping and the call registry. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PendingTools, PREFIX, SERVER_NAME, harnessArgumentsOf, harnessNameOf, mcpResult, shortName } from '../lib/tools.js'
+import {
+  PendingTools,
+  PREFIX,
+  SERVER_NAME,
+  harnessArgumentsOf,
+  harnessNameOf,
+  mcpResult,
+  shortName,
+  stripAgyMetaArgs,
+} from '../lib/tools.js'
 
 const TOOLS = [
   { name: 'bash' },
@@ -13,7 +22,11 @@ test('shortName keeps plain names and digests long or unsafe ones', () => {
   assert.equal(shortName('bash'), 'bash')
   const long = 'x'.repeat(80)
   const short = shortName(long)
-  assert.ok(short.length <= 64, `short name must fit MCP's 64-char limit, got ${short.length}`)
+  assert.ok(
+    short.length <= 64 - PREFIX.length - 9,
+    `short name must leave room for agy's mcp_<server>_<8 hex>_ prefix, got ${short.length}`,
+  )
+  assert.ok(`${PREFIX}1234abcd_${short}`.length <= 64, 'agy native name must fit 64 chars')
   assert.match(short, /^[a-zA-Z0-9_-]+$/)
   assert.notEqual(shortName(long), shortName(`${long}y`), 'different inputs must not collide')
 })
@@ -23,8 +36,17 @@ test('harnessNameOf maps the eager native name', () => {
   assert.equal(harnessNameOf(reported, undefined, TOOLS), 'bash')
 })
 
-test('harnessNameOf maps the bare harness name', () => {
-  assert.equal(harnessNameOf('read_file', undefined, TOOLS), 'read_file')
+test('harnessNameOf maps the agy instance-prefixed native name', () => {
+  // agy names MCP servers with an 8-hex instance suffix before building the
+  // native tool declaration, so eager calls arrive as mcp_dsh-harness_<hash>_<tool>.
+  assert.equal(harnessNameOf(`${PREFIX}26939893_bash`, undefined, TOOLS), 'bash')
+  assert.equal(harnessNameOf(`${PREFIX}26939893_not_offered`, undefined, TOOLS), undefined)
+})
+
+test('harnessNameOf maps a non-builtin bare name but not a builtin collision', () => {
+  assert.equal(harnessNameOf('bash', undefined, TOOLS), 'bash')
+  assert.equal(harnessNameOf('read_file', undefined, TOOLS), undefined, 'bare read_file could be agy builtin')
+  assert.equal(harnessNameOf(`${PREFIX}read_file`, undefined, TOOLS), 'read_file', 'prefixed read_file is ours')
 })
 
 test('harnessNameOf parses the lazy dispatcher arguments', () => {
@@ -78,6 +100,20 @@ test('harnessArgumentsOf passes eager and bare calls through untouched', () => {
   assert.equal(harnessArgumentsOf('bash', undefined), undefined)
 })
 
+test('stripAgyMetaArgs removes agy UI metadata unless the tool schema declares it', () => {
+  const read = { name: 'read', parameters: { properties: { file_path: { type: 'string' } } } }
+  assert.deepEqual(
+    stripAgyMetaArgs({ file_path: '/etc/hostname', toolSummary: 'Read /etc/hostname' }, read),
+    { file_path: '/etc/hostname' },
+  )
+  assert.deepEqual(
+    stripAgyMetaArgs({ file_path: '/a', toolAction: 'read', toolSummary: 'x' }, read),
+    { file_path: '/a' },
+  )
+  const ownSchema = { name: 'note', parameters: { properties: { toolSummary: { type: 'string' } } } }
+  assert.deepEqual(stripAgyMetaArgs({ toolSummary: 'my own field' }, ownSchema), { toolSummary: 'my own field' })
+})
+
 test('PendingTools resolves an announcement that precedes the call', async () => {
   const pending = new PendingTools()
   pending.expect('id-1', 'bash')
@@ -85,6 +121,15 @@ test('PendingTools resolves an announcement that precedes the call', async () =>
   const call = pending.call('bash')
   pending.resolve('id-1', { content: [{ type: 'text', text: 'ok' }] })
   assert.deepEqual(await call, { content: [{ type: 'text', text: 'ok' }] })
+  assert.equal(pending.busy, false)
+})
+
+test('PendingTools.rejecting answers calls immediately without parking', async () => {
+  const pending = new PendingTools()
+  pending.rejecting = true
+  const result = await pending.call('bash', { command: 'echo hi' })
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /Tools are unavailable while Antigravity replays/)
   assert.equal(pending.busy, false)
 })
 
@@ -108,6 +153,31 @@ test('PendingTools matches repeated calls to one tool first-in-first-out', async
   // The first dispatch claims the first announcement, whatever the resolve order.
   assert.deepEqual(await first, { content: [{ type: 'text', text: 'first' }] })
   assert.deepEqual(await second, { content: [{ type: 'text', text: 'second' }] })
+})
+
+test('PendingTools matches parallel same-name calls by arguments, not arrival order', async () => {
+  const pending = new PendingTools()
+  // The stream announces A then B; the MCP requests arrive B then A. Matching
+  // by name alone would hand B's result to A and return mismatched file data.
+  pending.expect('id-a', 'read', { file_path: '/a.txt' })
+  pending.expect('id-b', 'read', { file_path: '/b.txt' })
+  const callB = pending.call('read', { file_path: '/b.txt' })
+  const callA = pending.call('read', { file_path: '/a.txt' })
+  pending.resolve('id-a', { content: [{ type: 'text', text: 'A' }] })
+  pending.resolve('id-b', { content: [{ type: 'text', text: 'B' }] })
+  assert.deepEqual(await callA, { content: [{ type: 'text', text: 'A' }] })
+  assert.deepEqual(await callB, { content: [{ type: 'text', text: 'B' }] })
+})
+
+test('PendingTools waits for the matching announcement when requests arrive early', async () => {
+  const pending = new PendingTools()
+  const callB = pending.call('read', { file_path: '/b.txt' })
+  pending.expect('id-a', 'read', { file_path: '/a.txt' })
+  // A is announced but the waiting request is for B; it must not take A.
+  pending.expect('id-b', 'read', { file_path: '/b.txt' })
+  pending.resolve('id-b', { content: [{ type: 'text', text: 'B' }] })
+  pending.resolve('id-a', { content: [{ type: 'text', text: 'A' }] })
+  assert.deepEqual(await callB, { content: [{ type: 'text', text: 'B' }] })
 })
 
 test('PendingTools.clear answers parked handlers and forgets them', async () => {

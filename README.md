@@ -2,9 +2,9 @@
 
 An `antigravity-agent` model provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 that runs the user's installed **Google Antigravity CLI** (`agy`) through its
-headless stream-json mode. Antigravity keeps its own authentication, its own
-agent brain and its own request; the plugin adds the harness's UI, tools and
-history around it.
+headless ACP or stream-json mode. Antigravity keeps its own authentication,
+its own agent brain and its own request; the plugin adds the harness's UI,
+tools and history around it.
 
 > Not affiliated with, endorsed by, or sponsored by Google, DeepSeek, or the
 > Antigravity project. "Antigravity" and "Gemini" are used descriptively.
@@ -20,16 +20,23 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
   license or a proxy all keep working.
 - **The harness owns tools, history, compaction and UI.** agy's built-in
   tools are denied at launch; the harness's tools are exposed to agy through
-  a per-session MCP bridge (a Unix socket this process serves, proxied by a
-  stdio bridge agy spawns).
+  a per-session MCP bridge (an owner-only Unix socket this process serves,
+  authenticated with a per-session token, proxied by a stdio bridge agy
+  spawns).
 - **Tool rounds survive.** A tool round is two harness calls but one agy
-  turn, so the process is parked at the tool boundary (stream quiescence,
-  first-in-first-out name matching) and resumed with the results via
-  `--conversation <id>`.
+  turn, so the process is parked when a harness-mapped tool announcement is
+  followed by a quiescent stream, then resumed in place with the results.
+  Concurrent MCP requests are matched to announcements by name and arguments,
+  with first-in-first-out matching as the fallback for identical calls.
 - **History that resumes.** The harness history is the source of truth; only
   what agy has not seen is sent, and the conversation resumes across DSH
-  restarts. A stale or failed resume falls back to replaying the whole
-  history in a fresh conversation.
+  restarts. Both transports resume (ACP via `session/resume`, stream-json via
+  `--conversation`); a stale or failed resume falls back to replaying the
+  whole history in a fresh conversation. A changed system prompt always
+  forces a fresh replay. When a fresh replay (or a single oversized current
+  request) is larger than agy's per-user-step ceiling, it is sent as small
+  acknowledged context parts followed by the real request as the final
+  prompt, so the history and the current request are not tail-truncated.
 
 The wire protocol details this port relies on, including the items still
 awaiting verification against a real CLI build, are documented in
@@ -38,10 +45,27 @@ awaiting verification against a real CLI build, are documented in
 ## Features
 
 - **Gemini models from your own login**: the model list agy reports,
-  discovered at runtime and cached, plus any ids you pin in config.
+  discovered at runtime and cached, plus any ids you pin or extend in config.
+- **Real context windows before the first turn**: model families advertise
+  their actual capacities (Gemini 1,048,576 tokens, Claude 1,000,000 tokens)
+  instead of a 200k placeholder, so switching a large conversation to this
+  provider no longer triggers DSH's model-switch compaction. Live
+  `usage_update` sizes refine the defaults as they arrive.
 - **Harness tools over MCP**: verbatim JSON Schemas, delivered through the
   per-session bridge; the parser accepts the known agy MCP tool-name shapes.
-- **Correct usage reporting**: per-call token usage from the `result` event.
+  Parallel and repeated tool announcements are preserved as separate calls,
+  never collapsed by name or arguments.
+- **Correct context usage reporting**: reports the latest Antigravity model
+  call's disjoint input/output/cache counters. ACP's per-prompt cumulative
+  `turnUsage` and stream-json's conversation-cumulative totals are both
+  reduced to the current call, so the harness meter tracks the real context
+  size instead of sums or stale deltas.
+- **Large replays are not truncated**: agy caps one user input step at
+  131,072 tokens and silently drops the tail, which loses both history and the
+  trailing current request. A fresh replay or oversized user request is split
+  into ≤110,000-byte parts sent as acknowledged context turns; the actual
+  request is always the final prompt. This costs one extra model call per
+  replay part when entering a fresh conversation; resumed turns are not split.
 - **No credential handling**: authentication stays entirely inside agy.
 
 ## Requirements
@@ -67,51 +91,105 @@ Then pick an `antigravity-agent` model per agent, or set
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `executable` | `agy` from `PATH` | The Antigravity CLI to run. |
-| `models` | auto-discovered | Pins or extends the model list. |
-| `maxOutputTokens` | unset | Caps the model's output. |
+| `models` | auto-discovered | Pins entries and extends the discovered model list. An entry's `contextWindow` pins its capacity; otherwise family defaults apply and live reports refine them. |
 | `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
 | `settings` | permission baseline | Merged over the plugin's permissions document. |
 | `cliDirName` | `dsh-antigravity-agent` | The agy cli subdirectory holding the plugin's permissions file. |
 | `extraArgs` | `[]` | Extra argv appended to every launch. |
-| `cwd` | the harness's cwd | Working directory for agy. |
+| `cwd` | the harness workspace | Working directory for agy. By default the plugin reads DSH's runtime-context `Current working directory` snapshot (falling back to the plugin process cwd); set this to override it. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
 | `transport` | `acp` | `acp` (Agent Client Protocol over `agy acp`) or `stream-json` (the older print-mode wire). |
 | `autoCompactOverride` | `100%` | agy's auto-compaction threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window. `100%` compacts only at the last possible moment — DSH's own session compression stays the primary mechanism. `""` or `off` restores agy's server default. |
+| `biliProxy` | `auto` | Route agy's Google endpoint through the active `billion-context` local proxy (its wire-level context nudges and compression ride that proxy), matching `bili antigravity`. `auto` discovers the proxy from `BILLION_CONTEXT_PROXY` or bili's native state and checks `/__bili/health`; `off` disables routing; a URL pins the proxy origin. An existing `CLOUD_CODE_URL` is never overridden. |
 | `idleMinutes` / `parkedMinutes` | 5 / 30 | Idle process lifetimes. |
-| `mcpConfigPath` | `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed. |
+| `mcpConfigPath` | `$ANTIGRAVITY_GEMINI_DIR/config/mcp_config.json` or `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed for `stream-json`. ACP registers the bridge per session. |
 
 ## Transport and thinking
 
 The default transport is `acp`: the plugin runs `agy acp` and speaks the Agent
-Client Protocol over the child's stdio (JSON-RPC: `initialize`, `session/new`
-with the harness MCP bridge, `session/set_model`, `session/set_config_option`
-for the thinking level, `session/prompt`, `session/request_permission`). The
-older `stream-json` transport remains available with `transport: "stream-json"`.
+Client Protocol over the child's stdio (JSON-RPC: `initialize`,
+`session/new` or `session/resume` with the harness MCP bridge,
+`session/set_model`, `session/set_config_option` for the thinking level when
+the model has no variant id, `session/prompt`, `session/request_permission`).
+Model and effort changes switch in the live session, and ACP asks the agent
+for variant, base and image payloads using the shapes the protocol expects.
+ACP is preferred over `stream-json` because it supports session resume,
+image input, validated per-model effort selection and in-session model/effort
+switching. ACP also publishes agy modes (`default`, `accept-edits`, `auto`,
+`plan`), but DSH's provider interface has no mode selector, so sessions stay
+on agy's default mode.
+The older `stream-json` transport remains available with
+`transport: "stream-json"`; its model and effort changes relaunch the process
+and resume the conversation. Its input parser accepts only text content
+blocks (live-verified: an `image` block fails with `stream input content block
+type "image" is not supported (only "text")`), so on that transport images
+become text placeholders and the provider advertises text-only input; ACP
+accepts image blocks in its `{type, data, mimeType}` shape.
 
 ### Tool policy
 
 agy's permission grants are `action(target)` strings, not tool names — bare
 names like `run_command` are invalid grant strings agy discards. The plugin
 therefore denies agy's sensitive built-ins through the action vocabulary:
-`command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)`
-(a write implies the read; `edit_file` is covered by `write_file`), with the
-harness MCP bridge allowed via `mcp(dsh-harness/*)`.
+`command(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` (`edit_file` is
+covered by `write_file`), with the harness MCP bridge allowed via
+`mcp(dsh-harness/*)`. Both transports force `agentMode: ""` (Default): recent
+agy builds default headless runs to Auto, which auto-allows file reads outside
+the workspace.
+
+The launch cwd comes from DSH's runtime-context snapshot
+(`working-directory:current`); `cwd` in the config overrides it. Using the real
+workspace matters because agy auto-allows workspace reads in Default mode while
+reads outside it go to Ask. The workspace root (and every `--add-dir` root) is
+denied explicitly with `read_file(<root>)`, because agy auto-allows workspace
+reads in Default mode. The single exception is agy's lazy MCP schema cache
+under `<appDataDir>/mcp`: that directory is allowed with `read_file(<dir>)` so
+the hidden built-in can load harness tool schemas. Because deny rules win over
+allow rules, the plugin also denies every existing sibling along the schema
+cache's ancestor chain (root directories such as `/etc`, `/tmp` and `/usr`,
+non-workspace home directories, the shared Gemini config dir, and agy's
+log/conversation/settings dirs) plus the workspace roots. That confines
+built-in reads to the schema cache without denying its path chain. `read_file`
+is permission-managed (verified live on agy 1.5.31 — the old "hidden tool
+ignores deny" observation was wrong).
+If the workspace and the schema cache overlap, the `stream-json` transport
+refuses to launch (deny precedence would make the schema loader unusable);
+on ACP the plugin logs a warning and skips the overlapping root deny.
 
 On the `acp` transport the policy is written to a permissions file in a
-dedicated cli directory (`~/.gemini/antigravity-cli/<cliDirName>/settings.json`,
-overridable with `cliDirName`, `ANTIGRAVITY_GEMINI_DIR` or `--gemini-dir`
-extra args) and the launch names it with `--cli_dir_name`; `agy acp` has no
-inline `--settings` flag. Conversations stay in the shared app-data directory,
-so resume is unaffected. The `stream-json` transport passes the same document
-inline as `--settings`.
+dedicated cli directory (`<geminiDir>/<appDataDir>/<cliDirName>/settings.json`,
+default `~/.gemini/antigravity-cli/<cliDirName>/settings.json`) and the
+launch names it with `--cli_dir_name`; `agy acp` has no inline `--settings`
+flag. The accepted overrides are `cliDirName`, `ANTIGRAVITY_GEMINI_DIR` or
+`--gemini-dir`/`--gemini_dir`, and `ANTIGRAVITY_APP_DATA_DIR` or
+`--app-data-dir`/`--app_data_dir` (an absolute app-data dir is used as-is).
+The settings file is also written for ephemeral ACP calls (titles, summaries).
+Conversations stay in the shared app-data directory, so resume is unaffected.
+The `stream-json` transport passes the same document inline as `--settings`
+and installs the bridge entry only in the Gemini directory agy actually reads
+(honoring the same path overrides); the entry is merged, never snapshotted
+over, and removed on dispose only when this plugin still owns it.
+
+The bridge socket is created with mode `0600` and its first line must be
+`AUTH <per-session token>` before any MCP traffic is accepted. On ACP the
+socket path and token travel only in the harness MCP server's own `env`, so
+other MCP servers agy starts never see them. On `stream-json` they travel in
+agy's environment, which agy forwards to every MCP server it spawns; use ACP
+when other MCP servers are configured if that residual exposure matters.
 
 These denials are enforced inside agy: the tool call fails before the client
-permission gate and the model continues with the error. A rejection at the
-client gate would instead end the turn after the reasoning streamed so far
-(verified against agy 1.5.30), so the gate allows every request and warns on
-unmapped names. As a safety net, a turn that ends at a clean stop without any
-text or tool-call content — the agent stopping internally mid-thought — is
-surfaced as an error instead of an empty "completed" turn.
+permission gate and the model continues with the error. On `stream-json`,
+paths that are not explicitly allowed fall to agy's Ask, which headless
+auto-denies. On ACP the client gate ALWAYS selects an allow option: a reject or
+error response at that gate ends the turn immediately after the reasoning
+streamed so far, with no reply. Policy therefore lives entirely in the
+settings file, where agy turns a denied built-in into an ordinary tool error
+the model can recover from. A read that still reaches the gate (for example a
+file created after launch in a directory outside the generated deny list) is
+allowed rather than killing the turn. As a safety net, a turn that ends at a
+clean stop without any text or tool-call content — the agent stopping
+internally mid-thought — is surfaced as an error instead of an empty
+"completed" turn.
 
 Thinking rendering lives on the `acp` transport: the protocol defines
 `agent_thought_chunk` notifications, and the plugin maps them onto DSH
@@ -126,9 +204,10 @@ mapping is exercised offline by `test/acp-session.test.js` and
 arrive.
 
 Everything else was verified live against a real signed-in CLI: model and
-thinking-level selection, the parked/resumed tool round through the MCP
-bridge (including the lazy `call_mcp_tool` dispatcher's capitalized arguments)
-and cumulative usage reporting.
+thinking-level selection (including variant ids and per-model clamping),
+ACP `session/resume`, the parked/resumed tool round through the MCP bridge
+(including the lazy `call_mcp_tool` dispatcher's capitalized arguments) and
+usage reporting.
 
 ## Testing
 
@@ -139,8 +218,10 @@ npm run smoke   # live: real agy calls through your login (spends tokens)
 
 The offline suite drives the full adapter against fake `agy` binaries that
 speak both wire protocols (`scripts/fake-agy.mjs`, `scripts/fake-agy-acp.mjs`),
-including the park/resume loop, stale-resume fallback, history edits, the
-permission gate and MCP config install/restore.
+including the park/resume loop (and later turns after it), ACP and stream-json
+resume, stale-resume fallback, history edits, system-prompt replays, the
+permission gate, MCP config install/restore, and chunked replay of large
+histories/requests.
 
 ## Attribution
 

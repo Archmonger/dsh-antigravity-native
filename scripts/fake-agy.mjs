@@ -28,6 +28,7 @@ import { connect } from 'node:net'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { withResolvers } from '../lib/util.js'
 
 const SCENARIO = process.env.FAKE_AGY_SCENARIO ?? 'text'
 const TOOL = process.env.FAKE_AGY_TOOL ?? 'bash'
@@ -40,9 +41,14 @@ const TOOL_ARGS = (() => {
 })()
 const STATE_DIR = process.env.FAKE_AGY_STATE
 const ARGS_OUT = process.env.FAKE_AGY_ARGS_OUT
+/** Optional NDJSON log of every user prompt this fake receives. */
+const PROMPTS_OUT = process.env.FAKE_AGY_PROMPTS
+/** Optional NDJSON log of every MCP tool result returned to agy. */
+const TOOL_RESULTS_OUT = process.env.FAKE_AGY_TOOL_RESULTS
 /** Append-only launch log: every process records the flags it was started with. */
 const STARTUPS_OUT = process.env.FAKE_AGY_STARTUPS
 const SOCKET = process.env.DSH_ANTIGRAVITY_SOCKET
+const TOKEN = process.env.DSH_ANTIGRAVITY_TOKEN
 const TICK_MS = Number(process.env.FAKE_AGY_TICK_MS ?? 2)
 
 // `agy models`: print the fake catalog as `id<TAB>name` on stdout and exit.
@@ -86,7 +92,9 @@ if (ARGS_OUT !== undefined) {
       conversation: args.conversation,
       settings: args.settings === undefined ? undefined : JSON.parse(args.settings),
       extra: args.extra,
+      cwd: process.cwd(),
       socketSet: SOCKET !== undefined,
+      tokenSet: TOKEN !== undefined,
       scenario: SCENARIO,
     }),
   )
@@ -122,7 +130,7 @@ if (STARTUPS_OUT !== undefined) {
   mkdirSync(join(STARTUPS_OUT, '..'), { recursive: true })
   appendFileSync(
     STARTUPS_OUT,
-    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null })}\n`,
+    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined, tokenSet: TOKEN !== undefined, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, billionContextProxy: process.env.BILLION_CONTEXT_PROXY ?? null })}\n`,
   )
 }
 
@@ -164,11 +172,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 /** Minimal MCP client over the Unix socket: initialize, then call one tool. */
 async function mcpCall(toolName, toolArgs) {
   if (SOCKET === undefined) throw new Error('fake-agy: DSH_ANTIGRAVITY_SOCKET is not set but the scenario needs a tool call')
+  if (TOKEN === undefined) throw new Error('fake-agy: DSH_ANTIGRAVITY_TOKEN is not set but the scenario needs a tool call')
   const socket = connect(SOCKET)
   const pending = new Map()
   let buffer = ''
   let nextId = 0
-  const done = Promise.withResolvers()
+  const done = withResolvers()
   socket.on('data', (chunk) => {
     buffer += chunk.toString('utf8')
     let newline = buffer.indexOf('\n')
@@ -188,7 +197,10 @@ async function mcpCall(toolName, toolArgs) {
   })
   socket.on('error', (error) => done.reject(error))
   await new Promise((resolve, reject) => {
-    socket.once('connect', resolve)
+    socket.once('connect', () => {
+      socket.write(`AUTH ${TOKEN}\n`)
+      resolve()
+    })
     socket.once('error', reject)
   })
   const request = (method, params) =>
@@ -206,6 +218,10 @@ async function mcpCall(toolName, toolArgs) {
   socket.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
   const result = await request('tools/call', { name: toolName, arguments: toolArgs })
   socket.end()
+  if (TOOL_RESULTS_OUT !== undefined) {
+    mkdirSync(join(TOOL_RESULTS_OUT, '..'), { recursive: true })
+    appendFileSync(TOOL_RESULTS_OUT, `${JSON.stringify({ result })}\n`)
+  }
   return result
 }
 
@@ -219,6 +235,11 @@ function replyText(promptText) {
 }
 
 async function runPrompt(promptText) {
+  conversation.lastPrompt = promptText
+  if (PROMPTS_OUT !== undefined) {
+    mkdirSync(join(PROMPTS_OUT, '..'), { recursive: true })
+    appendFileSync(PROMPTS_OUT, `${JSON.stringify({ prompt: promptText })}\n`)
+  }
   if (SCENARIO === 'error') {
     emitEnvelope('result', { conversation_id: conversationId, status: 'ERROR', response: 'Not signed in. Please run `agy` and sign in with your Google account.', num_turns: 1, duration_seconds: 0.1 })
     return
@@ -235,7 +256,9 @@ async function runPrompt(promptText) {
   }
   emitEnvelope('step_update', { conversation_id: conversationId, ...nextStep(), step_type: 'agent_response', state: 'DONE' })
 
-  if (SCENARIO === 'tool' || SCENARIO === 'lazy') {
+  // Only the first prompt of a conversation dispatches a tool, so a later
+  // prompt on the same live process can be tested as an ordinary text turn.
+  if ((SCENARIO === 'tool' || SCENARIO === 'lazy') && conversation.prompts === 0) {
     // Announce the tool call, then dispatch it and BLOCK, exactly like a real
     // agy whose MCP handler is waiting for the harness's answer. The real
     // 1.5.30 dispatcher sends capitalized parameter keys, and the DONE echo

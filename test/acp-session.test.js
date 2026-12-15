@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { AcpSession, acpEffort } from '../lib/acp.js'
+import { AcpSession, acpEffort, splitVariant, stopReasonError } from '../lib/acp.js'
 
 const TOOLS = [
   { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
@@ -104,13 +104,19 @@ async function openSession(t, overrides = {}) {
     cwd: '/tmp',
     tools: TOOLS,
     quiesceMs: 60,
+    schemaDir: '/tmp/agy-schema',
     model: 'gemini-4-neon',
     effort: 'xhigh',
     mcpServers: [{ name: 'dsh-harness', command: 'node', args: ['bridge.mjs'] }],
     log: undefined,
     ...overrides,
   })
-  const stop = responder(written, stdout, { 'session/new': () => ({ sessionId: 's1' }) }, overrides.withhold ?? ['session/prompt'])
+  const stop = responder(
+    written,
+    stdout,
+    overrides.answers ?? { 'session/new': () => ({ sessionId: 's1' }) },
+    overrides.withhold ?? ['session/prompt'],
+  )
   t.after(stop)
   await session.ready
   return { session, stdout, written }
@@ -179,7 +185,7 @@ test('thought and message chunks map to deltas and the prompt result finishes th
   await session.stop()
 })
 
-test('the gate allows everything: a rejection would end the turn', async (t) => {
+test('the permission gate always allows because rejecting ends the turn', async (t) => {
   const warnings = []
   // The logger formats `%s`-style placeholders like the host's does.
   const fmt = (text, ...args) => {
@@ -196,16 +202,19 @@ test('the gate allows everything: a rejection would end the turn', async (t) => 
   await until(() => updatesOf(written).some((message) => message.id === 90))
   feedPermission(stdout, 91, 'run_command', { CommandLine: 'rm -rf /' })
   await until(() => updatesOf(written).some((message) => message.id === 91))
+  feedPermission(stdout, 92, 'read_file', { Path: '/tmp/agy-schema/dsh-harness_19fd8280/read.json' })
+  await until(() => updatesOf(written).some((message) => message.id === 92))
+  feedPermission(stdout, 93, 'read_file', { path: '/etc/passwd' })
+  await until(() => updatesOf(written).some((message) => message.id === 93))
+  feedPermission(stdout, 94, 'read_file', { file_path: '/tmp/agy-schema/../etc/passwd' })
+  await until(() => updatesOf(written).some((message) => message.id === 94))
+  feedPermission(stdout, 95, 'read_file', { file_path: 'read.json' })
+  await until(() => updatesOf(written).some((message) => message.id === 95))
   const outcomes = Object.fromEntries(updatesOf(written).map((message) => [message.id, message.result.outcome.optionId]))
-  assert.equal(outcomes[90], 'allow', 'a mapped harness tool may run')
-  assert.equal(
-    outcomes[91],
-    'allow',
-    'a reject or cancelled answer ends the turn after the reasoning streamed so far; ' +
-      'the launch-time settings deny agy sensitive actions internally instead',
-  )
-  assert.equal(warnings.length, 1, 'the unmapped built-in is logged for follow-up')
-  assert.match(warnings[0], /unmapped tool run_command/)
+  for (const id of [90, 91, 92, 93, 94, 95]) {
+    assert.equal(outcomes[id], 'allow', `permission request ${id} must be allowed; a rejection kills the turn`)
+  }
+  assert.equal(warnings.length, 0, 'the gate never logs rejected built-in tools')
   await session.stop()
 })
 
@@ -308,7 +317,7 @@ test('usage_update reports the context window size once per change', async (t) =
   await session.stop()
 })
 
-test('per-step usage is the delta against the cumulative report', async (t) => {
+test('a new prompt resets the per-prompt cumulative turnUsage baseline', async (t) => {
   const { session, stdout, written } = await openSession(t)
   const collected = []
   const draining = (async () => {
@@ -330,8 +339,258 @@ test('per-step usage is the delta against the cumulative report', async (t) => {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 250, outputTokens: 30, totalTokens: 280 } } })}\n`)
   await draining2
   const usage = session.usageSnapshot()
-  assert.equal(usage.inputTokens, 150, 'the delta against the first cumulative report')
-  assert.equal(usage.outputTokens, 20)
-  assert.equal(usage.totalTokens, 170)
+  assert.equal(usage.inputTokens, 250, 'agy restarts turnUsage for a new session/prompt')
+  assert.equal(usage.outputTokens, 30)
+  assert.equal(usage.totalTokens, 280)
+  await session.stop()
+})
+
+test('multiple calls in one prompt report the latest call, not their sum', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const collected = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  feedUpdate(stdout, 'usage_update', {
+    used: 110,
+    size: 1048576,
+    _meta: {
+      antigravity: {
+        turnUsage: { inputTokens: 100, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 5, totalTokens: 110 },
+      },
+    },
+  })
+  await until(() => collected.some((event) => event.type === 'usage'))
+  assert.deepEqual(session.usageSnapshot(), {
+    inputTokens: 100,
+    outputTokens: 10,
+    reasoningTokens: 5,
+    totalTokens: 110,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  })
+
+  // The second internal call: agy's turnUsage now holds the sum of call 1 and
+  // call 2. The current call is the difference (50 uncached input, 400 cached
+  // input, 20 output, 4 reasoning) — never the 150/30 running total.
+  feedUpdate(stdout, 'usage_update', {
+    used: 470,
+    size: 1048576,
+    _meta: {
+      antigravity: {
+        turnUsage: { inputTokens: 150, outputTokens: 30, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 9, totalTokens: 580 },
+      },
+    },
+  })
+  await until(() => collected.filter((event) => event.type === 'usage').length === 2)
+  assert.deepEqual(session.usageSnapshot(), {
+    inputTokens: 50,
+    outputTokens: 20,
+    reasoningTokens: 4,
+    totalTokens: 470,
+    cacheReadTokens: 400,
+    cacheWriteTokens: 0,
+  })
+
+  // The terminal result repeats turnUsage: no new call and no wipe.
+  stdout.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: promptId,
+      result: {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 150, outputTokens: 35, cachedReadTokens: 400, cachedWriteTokens: 0, thoughtTokens: 9, totalTokens: 585 },
+      },
+    })}\n`,
+  )
+  await draining
+  const usage = session.usageSnapshot()
+  assert.equal(usage.inputTokens, 50, 'the prompt counters survive a terminal report')
+  assert.equal(usage.outputTokens, 25, 'extra terminal output extends the same call')
+  assert.equal(usage.cacheReadTokens, 400)
+  assert.equal(usage.totalTokens, 475)
+  await session.stop()
+})
+
+test('splitVariant and stopReason helpers use the live ACP vocabulary', () => {
+  assert.deepEqual(splitVariant('gemini-4-carbon-high'), { base: 'gemini-4-carbon', level: 'high' })
+  assert.equal(splitVariant('gemini-4-carbon'), undefined)
+  assert.equal(stopReasonError('end_turn'), undefined)
+  assert.equal(stopReasonError('max_tokens'), undefined)
+  assert.match(stopReasonError('refusal')?.message ?? '', /refused/)
+  assert.match(stopReasonError('cancelled')?.message ?? '', /cancelled/)
+  assert.match(stopReasonError('max_turn_requests')?.message ?? '', /maximum number of turns/)
+  assert.match(stopReasonError('something_new')?.message ?? '', /stopReason: something_new/)
+})
+
+test('variant-capable models select the variant id and clamp effort per family', async (t) => {
+  const answers = {
+    'session/new': () => ({
+      sessionId: 's1',
+      models: {
+        availableModels: [
+          { modelId: 'gemini-4-neon-low' },
+          { modelId: 'gemini-4-neon-medium' },
+          { modelId: 'gemini-4-neon-high' },
+          { modelId: 'gemini-4-neon-xhigh' },
+          { modelId: 'gemini-4-carbon-low' },
+          { modelId: 'gemini-4-carbon-medium' },
+          { modelId: 'gemini-4-carbon-high' },
+        ],
+      },
+    }),
+  }
+  const neon = await openSession(t, { model: 'gemini-4-neon', effort: 'xhigh', answers })
+  const neonRequests = requestsOf(neon.written)
+  assert.deepEqual(
+    neonRequests.map((request) => request.method),
+    ['initialize', 'session/new', 'session/set_model'],
+    'a variant model encodes thought_level in its id',
+  )
+  assert.equal(neonRequests[2].params.modelId, 'gemini-4-neon-xhigh')
+  await neon.session.stop()
+
+  const carbon = await openSession(t, { model: 'gemini-4-carbon', effort: 'xhigh', answers })
+  const carbonRequests = requestsOf(carbon.written)
+  assert.deepEqual(
+    carbonRequests.map((request) => request.method),
+    ['initialize', 'session/new', 'session/set_model'],
+  )
+  assert.equal(carbonRequests[2].params.modelId, 'gemini-4-carbon-high', 'xhigh clamps to the highest offered')
+  await carbon.session.stop()
+})
+
+test('base-only models clamp thought_level against the offered config option', async (t) => {
+  const answers = {
+    'session/new': () => ({
+      sessionId: 's1',
+      models: { availableModels: [{ modelId: 'gemini-4-carbon' }] },
+      configOptions: [{ id: 'thought_level', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }],
+    }),
+  }
+  const { session, written } = await openSession(t, {
+    model: 'gemini-4-carbon',
+    effort: 'xhigh',
+    answers,
+  })
+  const requests = requestsOf(written)
+  assert.deepEqual(
+    requests.map((request) => request.method),
+    ['initialize', 'session/new', 'session/set_model', 'session/set_config_option'],
+  )
+  assert.equal(requests[2].params.modelId, 'gemini-4-carbon')
+  assert.equal(requests[3].params.configId, 'thought_level')
+  assert.equal(requests[3].params.value, 'high', 'unsupported xhigh is clamped to high')
+  await session.stop()
+})
+
+test('an explicit variant model is sent as-is without contradicting effort', async (t) => {
+  const answers = {
+    'session/new': () => ({
+      sessionId: 's1',
+      models: { availableModels: [{ modelId: 'gemini-4-carbon-high' }] },
+      configOptions: [{ id: 'thought_level', options: [{ value: 'low' }, { value: 'high' }] }],
+    }),
+  }
+  const { session, written } = await openSession(t, {
+    model: 'gemini-4-carbon-high',
+    effort: 'low',
+    answers,
+  })
+  const requests = requestsOf(written)
+  assert.deepEqual(requests.map((request) => request.method), ['initialize', 'session/new', 'session/set_model'])
+  assert.equal(requests[2].params.modelId, 'gemini-4-carbon-high')
+  await session.stop()
+})
+
+test('a recorded ACP conversation resumes with session/resume', async (t) => {
+  const answers = {
+    'session/resume': () => ({ sessionId: 'saved-7', models: { availableModels: [] } }),
+  }
+  const { session, written } = await openSession(t, {
+    model: 'auto',
+    effort: undefined,
+    resumeSessionId: 'saved-7',
+    answers,
+  })
+  const requests = requestsOf(written)
+  assert.deepEqual(requests.map((request) => request.method), ['initialize', 'session/resume'])
+  assert.equal(requests[1].params.sessionId, 'saved-7')
+  assert.equal(requests[1].params.cwd, '/tmp')
+  assert.equal(session.conversationId, 'saved-7')
+  await session.stop()
+})
+
+test('cancel is a notification and unknown server requests get a method-not-found error', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: 777, method: 'workspace/unknownRequest', params: {} })}\n`,
+  )
+  await until(() => written.some((text) => text.includes('"id":777')))
+  await session.interrupt()
+  const messages = written
+    .flatMap((text) => text.split('\n').filter(Boolean).map((line) => JSON.parse(line)))
+  const unknownReply = messages.find((message) => message.id === 777)
+  assert.equal(unknownReply.error.code, -32601)
+  const cancel = messages.find((message) => message.method === 'session/cancel')
+  assert.ok(cancel, 'session/cancel was written')
+  assert.equal(cancel.id, undefined, 'session/cancel must be a notification, not a pending request')
+  await session.stop()
+})
+
+test('exiting before the handshake rejects ready and fails pending requests', async () => {
+  const { child, stdout, written } = fakeChild()
+  const session = new AcpSession({
+    child,
+    stderrTail: () => 'boom tail',
+    cwd: '/tmp',
+    tools: TOOLS,
+    model: 'auto',
+  })
+  await until(() => requestsOf(written).some((request) => request.method === 'initialize'))
+  stdout.end()
+  child.emit('exit', 1, null)
+  await assert.rejects(session.ready, (error) => error.code === 'START_FAILED' && /exited before starting/.test(error.message))
+  assert.equal(session.pendingRequests.size, 0, 'pending requests are rejected, not leaked')
+})
+
+test('a non-success stopReason throws before yielding a result', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const collected = []
+  let failure
+  const draining = (async () => {
+    try {
+      for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+    } catch (error) {
+      failure = error
+    }
+  })()
+  session.begin([{ type: 'text', text: 'do something' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  feedUpdate(stdout, 'agent_message_chunk', { content: { type: 'text', text: 'partial' }, messageId: 'm1' })
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'refusal' } })}\n`,
+  )
+  await draining
+  assert.match(failure?.message ?? '', /refused/)
+  assert.equal(collected.some((event) => event.type === 'result'), false)
+  assert.equal(session.outcome.kind, 'error')
+  await session.stop()
+})
+
+test('prompt content preserves the ACP image block shape', async (t) => {
+  const { session, written } = await openSession(t)
+  session.begin([
+    { type: 'text', text: 'look' },
+    { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+  ])
+  const prompt = written
+    .flatMap((text) => text.split('\n').filter(Boolean).map((line) => JSON.parse(line)))
+    .find((message) => message.method === 'session/prompt')
+  assert.deepEqual(prompt.params.prompt[1], { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' })
   await session.stop()
 })
