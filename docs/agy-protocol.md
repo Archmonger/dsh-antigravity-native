@@ -112,3 +112,41 @@ carries `output`) is correctly skipped as an already-announced call.
    `init` event's `tools` array ids; see `DEFAULT_DENY`.
 4. ~~Reasoning stream format~~ → no reasoning-text deltas observed; usage
    carries `thinking_tokens`. Variant matchers kept.
+## Agent Client Protocol surface (`agy acp`, verified 2026-12-14, agy 1.5.30)
+
+The `acp` transport (`lib/acp.js`) drives `agy acp` over stdio JSON-RPC.
+Verified facts:
+
+- Handshake: `initialize` (protocolVersion 1) → `session/new` with
+  `{cwd, mcpServers}` → `session/set_model {sessionId, modelId}` (base ids
+  only; the option list carries no variant suffixes) →
+  `session/set_config_option {sessionId, configId, value}`.
+- **Gotcha:** `session/set_config_option` reads the option key as `configId`,
+  not the ACP spec's `optionId`; sending `optionId` fails with
+  `-32602 Unknown config option: ` (empty name).
+- Config options published by `session/new`: `model` (select),
+  `thought_level` (select, `low|medium|high|xhigh`, default `high`; no
+  `none`/`max`), `mode` (select).
+- One turn = `session/prompt {sessionId, prompt:[{type:text,text}]}`; the
+  agent answers with `session/update` notifications whose
+  `params.update.sessionUpdate` is `agent_thought_chunk` /
+  `agent_message_chunk` (`content.text` + `messageId`), `tool_call` /
+  `tool_call_update` (`toolCallId`, `name`, `args`, `status`), plus
+  `usage_update`, `session_info_update`, `available_commands_update`,
+  `config_option_update`, `current_mode_update`. The turn ends with the
+  prompt response `{stopReason, usage{inputTokens, outputTokens,
+  cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens}}`
+  (cumulative over the conversation).
+- Permission gate: the agent sends `session/request_permission` with
+  `{sessionId, toolCall, options}`; answer
+  `{result:{outcome:{outcome:'selected', optionId}}}`. Harness tools arrive
+  as `call_mcp_tool` with capitalized `Arguments`/`ServerName`/`ToolName`.
+- **Thinking content is not emitted:** with `thought_level: xhigh` and
+  `thoughtTokens > 0` in the usage, no `agent_thought_chunk` arrives on
+  `gemini-4-neon`, `gemini-4-hydrogen` or `claude-opus-5-5`; saved
+  transcripts contain no thought text either. The `stream-json` surface
+  likewise carries only counters. Reasoning blocks therefore stay empty
+  until a future agy build streams thought content; `lib/turn.js` maps the
+  chunks the moment they arrive.
+- No launch flags: `agy acp` rejects `--model`/`--effort` ("flags provided
+  but not defined"); model and effort are protocol calls only.

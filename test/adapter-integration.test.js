@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { AntigravityAdapter } from '../lib/adapter.js'
 
 const FAKE_AGY = fileURLToPath(new URL('../scripts/fake-agy.mjs', import.meta.url))
+const FAKE_ACP = fileURLToPath(new URL('../scripts/fake-agy-acp.mjs', import.meta.url))
 
 const TOOLS = [
   {
@@ -33,6 +34,12 @@ const ENV_KEYS = [
   'FAKE_AGY_ARGS_OUT',
   'FAKE_AGY_STARTUPS',
   'FAKE_AGY_TICK_MS',
+  'FAKE_ACP_SCENARIO',
+  'FAKE_ACP_STATE',
+  'FAKE_ACP_TOOL',
+  'FAKE_ACP_TOOL_ARGS',
+  'FAKE_ACP_STARTUPS',
+  'FAKE_ACP_TICK_MS',
 ]
 
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
@@ -68,6 +75,9 @@ function sandbox(t, overrides = {}) {
   process.env.FAKE_AGY_STATE = join(dir, 'agy-state')
   process.env.FAKE_AGY_STARTUPS = join(dir, 'startups.ndjson')
   process.env.FAKE_AGY_TICK_MS = '1'
+  process.env.FAKE_ACP_STATE = join(dir, 'fake-acp-state')
+  process.env.FAKE_ACP_STARTUPS = join(dir, 'fake-acp-startups.ndjson')
+  process.env.FAKE_ACP_TICK_MS = '1'
   for (const [key, value] of Object.entries(overrides)) process.env[key] = value
   return {
     dir,
@@ -75,12 +85,22 @@ function sandbox(t, overrides = {}) {
       executable: FAKE_AGY,
       mcpConfigPath: join(dir, 'mcp_config.json'),
       parkQuiesceMs: 120,
+      // The suite's fake speaks the stream-json wire; the ACP transport has
+      // its own fake and its own tests.
+      transport: 'stream-json',
       models: [{ id: 'gemini-test', name: 'Gemini Test' }],
       ...extra,
     }),
     /** One entry per fake-agy launch, in order. */
     startups: () =>
       readFileSync(process.env.FAKE_AGY_STARTUPS, 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line)),
+    /** One entry per ACP protocol call the fake recorded, in order. */
+    acpStartups: () =>
+      readFileSync(process.env.FAKE_ACP_STARTUPS, 'utf8')
         .trim()
         .split('\n')
         .filter((line) => line.length > 0)
@@ -464,4 +484,69 @@ test('dispose stops the process, removes the socket and restores the MCP config'
   assert.deepEqual(restored, { mcpServers: { other: { command: 'x' } } }, 'the MCP config is restored byte-for-byte')
   assert.ok(!readFileSync(mcpConfigPath, 'utf8').includes('dsh-harness'))
   assert.equal(existsSync(socketPath), false, 'the session socket file is gone')
+})
+
+test('the acp transport streams thinking as reasoning blocks', async (t) => {
+  const { config, acpStartups } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const chunks = await collect(adapter, {
+    sessionId: 'acp-1',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'high',
+    messages: [user('why is the sky blue')],
+  })
+  const reasoning = chunks.filter((chunk) => chunk.type === 'reasoning-delta').map((chunk) => chunk.text).join('')
+  assert.match(reasoning, /Thinking about the request\./)
+  assert.match(reasoning, /Two steps of reasoning in one block\./)
+  assert.ok(
+    chunks.some((chunk) => chunk.type === 'block-start' && chunk.blockType === 'reasoning'),
+    'the thinking opens a reasoning block',
+  )
+  assert.equal(textOf(chunks), 'The sky is blue. Because of scattering.')
+  assert.deepEqual(finishOf(chunks), { kind: 'stop' })
+  const calls = acpStartups()
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['session/new', 'session/set_model', 'session/set_config_option'],
+  )
+  assert.deepEqual(calls[0].mcpServers, [], 'no tools means no bridge to register')
+  assert.equal(calls[1].modelId, 'gemini-4-neon')
+  assert.equal(calls[2].configId, 'thought_level')
+  assert.equal(calls[2].value, 'high')
+})
+
+test('the acp transport parks on a harness tool call and resumes with the harness result', async (t) => {
+  const { config } = sandbox(t, {
+    FAKE_ACP_SCENARIO: 'tool',
+    FAKE_ACP_TOOL_ARGS: JSON.stringify({ command: 'ls' }),
+  })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const first = await collect(adapter, {
+    sessionId: 'acp-2',
+    model: 'gemini-4-neon',
+    messages: [user('list the files')],
+    tools: TOOLS,
+  })
+  const calls = toolCallsOf(first)
+  assert.equal(calls.length, 1, 'the MCP dispatch maps back to the harness tool')
+  assert.equal(calls[0].name, 'bash')
+  assert.deepEqual(JSON.parse(calls[0].arguments), { command: 'ls' })
+  assert.deepEqual(finishOf(first), { kind: 'tool-calls' })
+
+  const entry = adapter.entries.get('acp-2')
+  assert.ok(entry.process.parked instanceof Set)
+  assert.equal(entry.process.parked.size, 1)
+  assert.equal(entry.process.session.ended, false, 'the process survives the park')
+  const callId = [...entry.process.parked][0]
+
+  const second = await collect(adapter, {
+    sessionId: 'acp-2',
+    model: 'gemini-4-neon',
+    messages: [user('list the files'), assistantToolCall(callId, 'bash', { command: 'ls' }), toolResult(callId, 'file.txt')],
+    tools: TOOLS,
+  })
+  assert.deepEqual(finishOf(second), { kind: 'stop' })
+  assert.match(textOf(second), /Done after running bash\./)
+  // The completion echo must not re-announce a tool call.
+  assert.equal(toolCallsOf(second).length, 0)
 })

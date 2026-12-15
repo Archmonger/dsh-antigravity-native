@@ -74,8 +74,34 @@ Then pick an `antigravity-agent` model per agent, or set
 | `extraArgs` | `[]` | Extra argv appended to every launch. |
 | `cwd` | the harness's cwd | Working directory for agy. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
+| `transport` | `acp` | `acp` (Agent Client Protocol over `agy acp`) or `stream-json` (the older print-mode wire). |
 | `idleMinutes` / `parkedMinutes` | 5 / 30 | Idle process lifetimes. |
 | `mcpConfigPath` | `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed. |
+
+## Transport and thinking
+
+The default transport is `acp`: the plugin runs `agy acp` and speaks the Agent
+Client Protocol over the child's stdio (JSON-RPC: `initialize`, `session/new`
+with the harness MCP bridge, `session/set_model`, `session/set_config_option`
+for the thinking level, `session/prompt`, `session/request_permission`). The
+older `stream-json` transport remains available with `transport: "stream-json"`.
+
+Thinking rendering lives on the `acp` transport: the protocol defines
+`agent_thought_chunk` notifications, and the plugin maps them onto DSH
+reasoning blocks (`lib/acp.js` → `lib/turn.js`). As of agy 1.5.30 the CLI does
+not emit thought **content** on any surface — `stream-json` carries only
+`thinking_tokens` counters, the ACP server never sends `agent_thought_chunk`
+(verified live on `gemini-4-neon`, `gemini-4-hydrogen` and `claude-opus-5-5`
+at `thought_level: xhigh`), and saved transcripts hold no thought text — so
+reasoning blocks stay empty until a future build starts streaming them. The
+mapping is exercised offline by `test/acp-session.test.js` and
+`scripts/fake-agy-acp.mjs`, and lights up automatically the moment the chunks
+arrive.
+
+Everything else was verified live against a real signed-in CLI: model and
+thinking-level selection, the parked/resumed tool round through the MCP
+bridge (including the lazy `call_mcp_tool` dispatcher's capitalized arguments)
+and cumulative usage reporting.
 
 ## Testing
 
@@ -84,9 +110,10 @@ npm test    # offline: fake-agy integration + unit tests, no network, no tokens
 npm run smoke   # live: real agy calls through your login (spends tokens)
 ```
 
-The offline suite drives the full adapter against a fake `agy` that speaks
-the stream-json protocol, including the park/resume loop, stale-resume
-fallback, history edits, and MCP config install/restore.
+The offline suite drives the full adapter against fake `agy` binaries that
+speak both wire protocols (`scripts/fake-agy.mjs`, `scripts/fake-agy-acp.mjs`),
+including the park/resume loop, stale-resume fallback, history edits, the
+permission gate and MCP config install/restore.
 
 ## Attribution
 
