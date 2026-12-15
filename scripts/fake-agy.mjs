@@ -122,7 +122,7 @@ if (STARTUPS_OUT !== undefined) {
   mkdirSync(join(STARTUPS_OUT, '..'), { recursive: true })
   appendFileSync(
     STARTUPS_OUT,
-    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined })}\n`,
+    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null })}\n`,
   )
 }
 

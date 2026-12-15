@@ -574,3 +574,18 @@ test('the acp transport parks on a harness tool call and resumes with the harnes
   // The completion echo must not re-announce a tool call.
   assert.equal(toolCallsOf(second).length, 0)
 })
+
+test('the auto-compact override defaults to the last possible moment and rides the launch env', async (t) => {
+  const { config, startups } = sandbox(t)
+  const adapter = adapterFor(config(), t)
+  await collect(adapter, { sessionId: 'env-1', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
+  assert.equal(startups()[0].autoCompact, '100%', 'the default keeps agy compacting only at the window edge')
+
+  const custom = adapterFor(config({ autoCompactOverride: '95%' }), t)
+  await collect(custom, { sessionId: 'env-2', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
+  assert.equal(startups()[1].autoCompact, '95%', 'a configured override rides the launch')
+
+  const off = adapterFor(config({ autoCompactOverride: '' }), t)
+  await collect(off, { sessionId: 'env-3', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
+  assert.equal(startups()[2].autoCompact, null, 'an empty override leaves agy server default')
+})

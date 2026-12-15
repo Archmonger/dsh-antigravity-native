@@ -76,6 +76,7 @@ Then pick an `antigravity-agent` model per agent, or set
 | `cwd` | the harness's cwd | Working directory for agy. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
 | `transport` | `acp` | `acp` (Agent Client Protocol over `agy acp`) or `stream-json` (the older print-mode wire). |
+| `autoCompactOverride` | `100%` | agy's auto-compaction threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window. `100%` compacts only at the last possible moment — DSH's own session compression stays the primary mechanism. `""` or `off` restores agy's server default. |
 | `idleMinutes` / `parkedMinutes` | 5 / 30 | Idle process lifetimes. |
 | `mcpConfigPath` | `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed. |
 

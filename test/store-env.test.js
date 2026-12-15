@@ -19,6 +19,14 @@ test('childEnv sets the socket only when given one', () => {
   assert.equal(withSocket.PATH, process.env.PATH)
 })
 
+test('childEnv sets the auto-compact override only when given one', () => {
+  delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE
+  assert.equal(childEnv(undefined, '100%').AGY_CLI_AUTO_COMPACT_OVERRIDE, '100%')
+  assert.equal(childEnv('/tmp/x.sock', '95%').AGY_CLI_AUTO_COMPACT_OVERRIDE, '95%', 'the socket and the override coexist')
+  assert.equal('AGY_CLI_AUTO_COMPACT_OVERRIDE' in childEnv(undefined), false, 'unset means agy server default')
+  assert.equal('AGY_CLI_AUTO_COMPACT_OVERRIDE' in childEnv(undefined, ''), false, 'empty means agy server default')
+})
+
 test('which finds executables on PATH and rejects the rest', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-agy-bin-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
