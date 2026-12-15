@@ -1,5 +1,7 @@
 # Antigravity Agent for DeepSeek Harness
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 An `antigravity-agent` model provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 that runs the user's installed **Google Antigravity CLI** (`agy`) through its
 headless ACP or stream-json mode. Antigravity keeps its own authentication,
@@ -8,16 +10,21 @@ tools and history around it.
 
 > Not affiliated with, endorsed by, or sponsored by Google, DeepSeek, or the
 > Antigravity project. "Antigravity" and "Gemini" are used descriptively.
+>
+> **Status:** 0.1.0. The provider has offline integration tests and live checks
+> against `agy` 1.5.30/1.5.31. The CLI protocols are undocumented and may change
+> between agy releases.
 
 ## Design
 
 This is a port of the design shipped by [dsh-claude-agent](https://github.com/clioo/dsh-claude-agent)
 (by clioo) for Claude Code, retargeted to `agy`:
 
-- **The plugin never becomes a third-party client for your credentials.** It
-  runs the unmodified `agy` binary you installed and signed in with. Every
-  model request is made by agy itself, so a Google account, an enterprise
-  license or a proxy all keep working. The registered provider exposes the
+- **The plugin never becomes a third-party client for your credentials and
+  never proxies the agy↔Google connection.** It runs the unmodified `agy`
+  binary you installed and signed in with. The final network request to Google
+  is made by agy itself, so a Google account, an enterprise license or a proxy
+  all keep working. To make host middleware work, the registered provider exposes the
   DSH request as standard OpenAI Chat Completions on a loopback server and
   sends it through the host's `fetch` inside the current model-call context.
   Host-level fetch/LLM middleware (compaction, routing, logging, etc.) can
@@ -50,16 +57,16 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
   acknowledged context parts followed by the real request as the final
   prompt, so the history and the current request are not tail-truncated.
 
-The wire protocol details this port relies on, including the items still
-awaiting verification against a real CLI build, are documented in
+The `agy` protocol details this port relies on, including what was verified
+against live CLI builds, are documented in
 [docs/agy-protocol.md](docs/agy-protocol.md).
 
 ## Features
 
 - **Gemini models from your own login**: the model list agy reports,
   discovered at runtime and cached, plus any ids you pin or extend in config.
-- **Real context windows before the first turn**: model families advertise
-  their actual capacities (Gemini 1,048,576 tokens, Claude 1,000,000 tokens)
+- **Family-default context windows before the first turn**: model families
+  advertise defaults (Gemini 1,048,576 tokens, Claude 1,000,000 tokens)
   instead of a 200k placeholder, capped by default at 800,000 tokens so DSH
   compacts before agy's internal ~500k checkpoint can stall a turn; set
   `maxContextWindow: 0` to advertise the raw values. Live `usage_update`
@@ -92,7 +99,22 @@ awaiting verification against a real CLI build, are documented in
 
 ## Install
 
+From the plugin manager inside DSH: install bundle → specify this repo
+(`github:Archmonger/dsh-antigravity-agent` or a local clone path). Or from the
+CLI, replacing `desktop` with your profile:
+
 ```sh
+dsh plugin --profile desktop add github:Archmonger/dsh-antigravity-agent
+```
+
+Restart the harness after installing or updating a plugin.
+
+For local development, clone and link the checkout:
+
+```sh
+git clone https://github.com/Archmonger/dsh-antigravity-agent.git
+cd dsh-antigravity-agent
+npm install
 dsh plugin add link:/path/to/dsh-antigravity-agent
 ```
 
@@ -263,13 +285,24 @@ resume, stale-resume fallback, history edits, system-prompt replays, the
 permission gate, MCP config install/restore, and chunked replay of large
 histories/requests. Wire-mode tests cover OpenAI Chat Completions round trips,
 tools and tool calls, images, host middleware request/response rewrites,
-compression middleware, and bili-style middleware that merges roles or strips
-headers and top-level fields.
+compression middleware, and middleware that merges roles or strips headers and
+top-level fields.
 
 ## Attribution
 
 Design and architecture ported from **dsh-claude-agent** by **clioo**
 (Copyright (c) 2026 clioo, MIT). This port retargets that design from the
-Claude Agent SDK to the Google Antigravity CLI stream-json protocol; the
-`agy`-specific adapter, MCP bridge and protocol parser are new work
-(Copyright (c) 2026 Mark Bakhit, MIT).
+Claude Agent SDK to the Google Antigravity CLI (`agy`) ACP and stream-json
+protocols; the `agy`-specific adapter, MCP bridge and protocol parser are new
+work (Copyright (c) 2026 Mark Bakhit, MIT).
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for what the plugin touches and what it never
+does. Report vulnerabilities privately through
+[GitHub security advisories](https://github.com/Archmonger/dsh-antigravity-agent/security/advisories/new).
+
+## License
+
+[MIT](LICENSE) © 2026 Mark Bakhit. The original design is © 2026 clioo (MIT);
+see [Attribution](#attribution).

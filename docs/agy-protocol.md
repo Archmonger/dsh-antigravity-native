@@ -1,11 +1,10 @@
 # The `agy` wire protocol (as relied on by this plugin)
 
-What this plugin assumes about the Google Antigravity CLI's headless
-stream-json mode, what is verified offline, and what was confirmed against
-the live CLI. Items marked **SPIKE** during the feasibility research were
-probed against **agy 1.5.30** on 2026-12-14 and are recorded as
-**CONFIRMED** below; the original assumption stays visible where the probe
-changed it.
+How this plugin uses the Google Antigravity CLI's headless modes: stream-json
+and Agent Client Protocol (`agy acp`, the default). The sections below record
+what is verified offline and what was confirmed against live CLI builds
+(agy 1.5.30/1.5.31, 2026-12-14). Where a probe corrected an earlier
+assumption, the current behavior is stated.
 
 ## Launch
 
@@ -183,8 +182,9 @@ carries `output`) is correctly skipped as an already-announced call.
   The earlier conclusion was a false negative caused by agy defaulting
   headless runs to Auto, where outside-workspace reads are auto-allowed.
 - Both transports therefore write `agentMode: ""` (Default): stream-json
-  headless Ask is auto-denied, while ACP's client gate decides. The settings
-  allow harness MCP tools plus the lazy MCP schema cache directory
+  headless Ask is auto-denied, while ACP's client gate always allows whatever
+  reaches it, so the settings deny rules are the enforcement point. The
+  settings allow harness MCP tools plus the lazy MCP schema cache directory
   (`<appDataDir>/mcp`), deny `command(*)`/`write_file(*)`/`read_url(*)`/
   `execute_url(*)`, the workspace roots (the DSH runtime-context workspace or
   configured cwd, plus `--add-dir`), and existing siblings along the schema
@@ -218,6 +218,7 @@ carries `output`) is correctly skipped as an already-announced call.
    see `ACTION_DENY` and `#denyTools`.
 4. ~~Reasoning stream format~~ → no reasoning-text deltas observed; usage
    carries `thinking_tokens`. Variant matchers kept.
+
 ## Agent Client Protocol surface (`agy acp`, verified 2026-12-14, agy 1.5.30)
 
 The `acp` transport (`lib/acp.js`) drives `agy acp` over stdio JSON-RPC.

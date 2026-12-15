@@ -5,7 +5,15 @@
 - **Launches your `agy` binary.** Every model request is made by the
   Antigravity CLI you installed and signed in with, on your machine, under
   your own Google account. The plugin never reads Antigravity's credential
-  files, never runs an OAuth flow, and never sits between agy and Google.
+  files, never runs an OAuth flow, and never proxies or intercepts agy's
+  network connection to Google. To make host middleware work, the plugin
+  exposes the DSH request as standard OpenAI Chat Completions on a loopback
+  server (`127.0.0.1`, random ephemeral port, random per-instance Bearer
+  token, request body capped at 64 MiB) and sends it through the host's
+  `fetch` inside the active model-call context. DSH-installed middleware can
+  observe or rewrite that request before the plugin passes it to agy. The
+  core agy child is launched without that loopback override, so it contacts
+  Google directly rather than looping through the middleware again.
 - **Writes the harness MCP entry to the Gemini `config/mcp_config.json` for
   the stream-json transport only** (ACP passes the server in `session/new`).
   The entry points at this package's `lib/bridge.mjs`; the file is merged,
@@ -41,8 +49,14 @@
 - It never collects, stores, proxies or replays your Google credentials or
   agy session tokens. The ephemeral local socket token is generated per
   process by this plugin and is unrelated to your Google account.
-- It never rewrites the model request, the model's output, or agy's own
-  configuration beyond the single MCP server entry described above.
+- It never injects model-visible instructions of its own. The OpenAI wire
+  round-trip preserves messages, system/developer content, images, tool
+  definitions, tool calls and tool results; non-standard DSH metadata travels
+  in removable HTML-comment markers. Middleware installed in DSH may rewrite
+  the request before agy receives it, and the plugin passes those rewrites
+  through while normalizing middleware-added addressable-message tags for
+  fingerprinting only. The plugin does not alter agy's own configuration
+  beyond the MCP entry and permissions file described above.
 - It never enables agy's built-in tools: the launch settings deny them so
   the harness owns tools, history and approvals. The one deliberate built-in
   allowance is `read_file` under agy's own `<appDataDir>/mcp` cache, needed
@@ -58,5 +72,6 @@
 
 ## Reporting
 
-Please report security issues through the repository's private vulnerability
-reporting, or to the maintainer listed in `package.json`.
+Please report security issues privately through [GitHub Security
+Advisories](https://github.com/Archmonger/dsh-antigravity-agent/security/advisories/new).
+Do not open a public issue for a vulnerability.
