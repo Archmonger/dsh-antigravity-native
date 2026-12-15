@@ -50,6 +50,7 @@ const STARTUPS_OUT = process.env.FAKE_AGY_STARTUPS
 const SOCKET = process.env.DSH_ANTIGRAVITY_SOCKET
 const TOKEN = process.env.DSH_ANTIGRAVITY_TOKEN
 const TICK_MS = Number(process.env.FAKE_AGY_TICK_MS ?? 2)
+const FAIL_PROMPT = Number(process.env.FAKE_AGY_FAIL_PROMPT ?? '0')
 
 // `agy models`: print the fake catalog as `id<TAB>name` on stdout and exit.
 // A model probe is not a launch: no ARGS_OUT, no STARTUPS_OUT recording.
@@ -130,7 +131,7 @@ if (STARTUPS_OUT !== undefined) {
   mkdirSync(join(STARTUPS_OUT, '..'), { recursive: true })
   appendFileSync(
     STARTUPS_OUT,
-    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined, tokenSet: TOKEN !== undefined, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, billionContextProxy: process.env.BILLION_CONTEXT_PROXY ?? null })}\n`,
+    `${JSON.stringify({ conversation: args.conversation ?? null, scenario: SCENARIO, socketSet: SOCKET !== undefined, tokenSet: TOKEN !== undefined, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null })}\n`,
   )
 }
 
@@ -239,6 +240,16 @@ async function runPrompt(promptText) {
   if (PROMPTS_OUT !== undefined) {
     mkdirSync(join(PROMPTS_OUT, '..'), { recursive: true })
     appendFileSync(PROMPTS_OUT, `${JSON.stringify({ prompt: promptText })}\n`)
+  }
+  if (FAIL_PROMPT > 0 && conversation.prompts + 1 === FAIL_PROMPT) {
+    emitEnvelope('result', {
+      conversation_id: conversationId,
+      status: 'ERROR',
+      response: `fake prompt failure at prompt ${FAIL_PROMPT}`,
+      num_turns: 1,
+      duration_seconds: 0,
+    })
+    return
   }
   if (SCENARIO === 'error') {
     emitEnvelope('result', { conversation_id: conversationId, status: 'ERROR', response: 'Not signed in. Please run `agy` and sign in with your Google account.', num_turns: 1, duration_seconds: 0.1 })

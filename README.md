@@ -17,7 +17,11 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
 - **The plugin never becomes a third-party client for your credentials.** It
   runs the unmodified `agy` binary you installed and signed in with. Every
   model request is made by agy itself, so a Google account, an enterprise
-  license or a proxy all keep working.
+  license or a proxy all keep working. The plugin points agy's endpoint at a
+  loopback forwarder (`CLOUD_CODE_URL`) that performs each request through the
+  host's `fetch` inside the current model-call context, so host-level fetch
+  interception, routing and compression plugins see the exact wire traffic
+  without any provider-specific integration.
 - **The harness owns tools, history, compaction and UI.** agy's built-in
   tools are denied at launch; the harness's tools are exposed to agy through
   a per-session MCP bridge (an owner-only Unix socket this process serves,
@@ -28,9 +32,14 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
   followed by a quiescent stream, then resumed in place with the results.
   Concurrent MCP requests are matched to announcements by name and arguments,
   with first-in-first-out matching as the fallback for identical calls.
-- **History that resumes.** The harness history is the source of truth; only
-  what agy has not seen is sent, and the conversation resumes across DSH
-  restarts. Both transports resume (ACP via `session/resume`, stream-json via
+- **History that resumes and survives rewrites.** The harness history is the
+  source of truth; only what agy has not seen is sent, and the conversation
+  resumes across DSH restarts. The fingerprint covers the entire current
+  model-visible surface (including compaction checkpoints, pruned tool
+  results, edited turns, and injected context), so any compaction or edit
+  that changes an earlier message retires the agy conversation and replays
+  the current surface instead of leaving agy with stale history. Both
+  transports resume (ACP via `session/resume`, stream-json via
   `--conversation`); a stale or failed resume falls back to replaying the
   whole history in a fresh conversation. A changed system prompt always
   forces a fresh replay. When a fresh replay (or a single oversized current
@@ -48,9 +57,10 @@ awaiting verification against a real CLI build, are documented in
   discovered at runtime and cached, plus any ids you pin or extend in config.
 - **Real context windows before the first turn**: model families advertise
   their actual capacities (Gemini 1,048,576 tokens, Claude 1,000,000 tokens)
-  instead of a 200k placeholder, so switching a large conversation to this
-  provider no longer triggers DSH's model-switch compaction. Live
-  `usage_update` sizes refine the defaults as they arrive.
+  instead of a 200k placeholder, capped by default at 800,000 tokens so DSH
+  compacts before agy's internal ~500k checkpoint can stall a turn; set
+  `maxContextWindow: 0` to advertise the raw values. Live `usage_update`
+  sizes refine the defaults as they arrive.
 - **Harness tools over MCP**: verbatim JSON Schemas, delivered through the
   per-session bridge; the parser accepts the known agy MCP tool-name shapes.
   Parallel and repeated tool announcements are preserved as separate calls,
@@ -92,6 +102,8 @@ Then pick an `antigravity-agent` model per agent, or set
 | --- | --- | --- |
 | `executable` | `agy` from `PATH` | The Antigravity CLI to run. |
 | `models` | auto-discovered | Pins entries and extends the discovered model list. An entry's `contextWindow` pins its capacity; otherwise family defaults apply and live reports refine them. |
+| `maxContextWindow` | `800000` | Upper bound on the context window advertised to DSH (and therefore on when DSH compacts before agy's internal checkpoint). Set to `0` to advertise raw model/learned windows. |
+| `keepAuthEnv` | `false` | Inherit ambient `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `DSH_AGY_LOCAL_KEY` variables into agy. Off by default so a stray shell key cannot override the account you signed in with. |
 | `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
 | `settings` | permission baseline | Merged over the plugin's permissions document. |
 | `cliDirName` | `dsh-antigravity-agent` | The agy cli subdirectory holding the plugin's permissions file. |
@@ -99,8 +111,7 @@ Then pick an `antigravity-agent` model per agent, or set
 | `cwd` | the harness workspace | Working directory for agy. By default the plugin reads DSH's runtime-context `Current working directory` snapshot (falling back to the plugin process cwd); set this to override it. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
 | `transport` | `acp` | `acp` (Agent Client Protocol over `agy acp`) or `stream-json` (the older print-mode wire). |
-| `autoCompactOverride` | `100%` | agy's auto-compaction threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window. `100%` compacts only at the last possible moment — DSH's own session compression stays the primary mechanism. `""` or `off` restores agy's server default. |
-| `biliProxy` | `auto` | Route agy's Google endpoint through the active `billion-context` local proxy (its wire-level context nudges and compression ride that proxy), matching `bili antigravity`. `auto` discovers the proxy from `BILLION_CONTEXT_PROXY` or bili's native state and checks `/__bili/health`; `off` disables routing; a URL pins the proxy origin. An existing `CLOUD_CODE_URL` is never overridden. |
+| `autoCompactOverride` | `990000` | agy's auto-compaction threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window. The default compacts deterministically at 990k tokens, just below the 1M window, while DSH's own session compression stays the primary mechanism. `""` or `off` restores agy's server default. |
 | `idleMinutes` / `parkedMinutes` | 5 / 30 | Idle process lifetimes. |
 | `mcpConfigPath` | `$ANTIGRAVITY_GEMINI_DIR/config/mcp_config.json` or `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed for `stream-json`. ACP registers the bridge per session. |
 
@@ -208,6 +219,28 @@ thinking-level selection (including variant ids and per-model clamping),
 ACP `session/resume`, the parked/resumed tool round through the MCP bridge
 (including the lazy `call_mcp_tool` dispatcher's capitalized arguments) and
 usage reporting.
+
+### Session safety and compaction
+
+`agy` occasionally reports an upstream failure as an ordinary assistant
+message (`⚠ API error ...`); the ACP transport classifies that line as an
+error, cancels the turn and surfaces the error code instead of treating the
+warning as the model's answer. The transient "stream was interrupted" notice
+is dropped so it cannot pollute the reply.
+
+Compaction and other purpose-tagged calls (titles, summaries) always run in
+their own ephemeral process and never enter a warm conversation. A compaction
+request is built from the region being summarized, not the full live
+conversation, and a failed or aborted compaction must not leave the live agy
+conversation ahead of the DSH surface. Side calls do not modify the persisted
+conversation record. A changed tool surface retires the live process and
+resumes the recorded agy conversation so the MCP catalog is registered fresh.
+Trailing harness-injected user-role context (runtime context, skill catalogs,
+notices, reminders) is kept in the history side rather than mistaken for the
+human's current request; developer tool-registry additions/removals are
+rendered and fingerprinted so tool-surface changes reach agy. The vendor
+persona line is removed from system prompts so the digest stays stable across
+model switches.
 
 ## Testing
 

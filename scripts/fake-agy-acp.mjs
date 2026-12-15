@@ -51,6 +51,7 @@ const TOOL_RESULTS_OUT = process.env.FAKE_ACP_TOOL_RESULTS
 let SOCKET = process.env.DSH_ANTIGRAVITY_SOCKET
 let TOKEN = process.env.DSH_ANTIGRAVITY_TOKEN
 const TICK_MS = Number(process.env.FAKE_ACP_TICK_MS ?? '1')
+const FAIL_PROMPT = Number(process.env.FAKE_ACP_FAIL_PROMPT ?? '0')
 
 if (STATE_DIR !== undefined) mkdirSync(STATE_DIR, { recursive: true })
 if (STARTUPS_OUT !== undefined) mkdirSync(dirname(STARTUPS_OUT), { recursive: true })
@@ -64,8 +65,6 @@ if (STARTUPS_OUT !== undefined) {
       argv: process.argv.slice(2),
       envSocket: process.env.DSH_ANTIGRAVITY_SOCKET !== undefined,
       envToken: process.env.DSH_ANTIGRAVITY_TOKEN !== undefined,
-      cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null,
-      billionContextProxy: process.env.BILLION_CONTEXT_PROXY ?? null,
     })}\n`,
   )
 }
@@ -370,6 +369,39 @@ async function handle(line) {
       if (PROMPTS_OUT !== undefined) {
         mkdirSync(dirname(PROMPTS_OUT), { recursive: true })
         appendFileSync(PROMPTS_OUT, `${JSON.stringify({ prompt: params?.prompt })}\n`)
+      }
+      if (process.env.FAKE_ACP_CLOUD_PROBE === '1') {
+        const probeOut = process.env.FAKE_ACP_CLOUD_PROBE_OUT
+        const baseUrl = process.env.CLOUD_CODE_URL
+        const record = { baseUrl, model: currentModel, prompt: params?.prompt }
+        try {
+          if (baseUrl === undefined || baseUrl.length === 0) throw new Error('CLOUD_CODE_URL is not set')
+          const body = {
+            request: {
+              model: currentModel,
+              contents: [{ role: 'user', parts: [{ text: JSON.stringify(params?.prompt ?? []) }] }],
+            },
+          }
+          const response = await fetch(`${baseUrl}/v1internal:streamGenerateContent?alt=sse`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer fake' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(10_000),
+          })
+          record.status = response.status
+          record.response = await response.text()
+        } catch (error) {
+          record.error = error?.message ?? String(error)
+        }
+        if (probeOut !== undefined) {
+          mkdirSync(dirname(probeOut), { recursive: true })
+          appendFileSync(probeOut, `${JSON.stringify(record)}\n`)
+        }
+      }
+      if (FAIL_PROMPT > 0 && prompts + 1 === FAIL_PROMPT) {
+        prompts += 1
+        send({ jsonrpc: '2.0', id, error: { code: -32000, message: `fake prompt failure at prompt ${FAIL_PROMPT}` } })
+        return
       }
       await runPrompt(id)
       return

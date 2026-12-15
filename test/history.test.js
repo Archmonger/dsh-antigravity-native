@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  cleanSystemPrompt,
   chunkBlocks,
   collectToolResults,
   contentBytes,
@@ -46,42 +47,63 @@ test('groups skips system messages and fingerprints roles and content', () => {
   assert.equal(result[1].provider, 'antigravity-agent')
 })
 
-test('groups skips republished runtime context', () => {
+test('groups includes republished runtime context and compaction checkpoints', () => {
   const messages = [
-    { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'noise' }] },
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'noise' }] },
+    {
+      role: 'user',
+      source: { kind: 'compact-checkpoint', compactionId: 'c1' },
+      content: [{ type: 'text', text: '<compacted-summary>summary</compacted-summary>' }],
+    },
     user('real'),
   ]
   const result = groups(messages)
-  assert.equal(result.length, 1)
-  assert.equal(result[0].role, 'user')
+  assert.equal(result.length, 3)
+  assert.deepEqual(result.map((group) => group.role), ['user', 'user', 'user'])
+  assert.notEqual(result[0].hash, result[2].hash, 'source kind distinguishes injected context from a user turn')
+  assert.notEqual(result[1].hash, result[2].hash, 'a compaction checkpoint has its own fingerprint')
 })
 
-test('matchPrefix accepts assistant groups by position when the reply differs', () => {
+test('matchPrefix rejects an assistant reply that was edited or rewritten', () => {
   const messages = [user('a'), assistantText('b', 'antigravity-agent')]
   const current = groups(messages)
   const seen = [
     { role: 'user', hash: current[0].hash },
-    { role: 'assistant', hash: 'normalized-by-the-harness', provider: 'antigravity-agent' },
+    { role: 'assistant', hash: 'different-content', provider: 'antigravity-agent' },
   ]
-  assert.equal(matchPrefix(seen, current), 2)
+  assert.equal(matchPrefix(seen, current), 1)
 })
 
-test('matchPrefix accepts assistant groups when only one side names a provider', () => {
+test('matchPrefix matches assistant groups when only one side names a provider', () => {
   const withProvider = groups([assistantText('b', 'antigravity-agent')])
-  assert.equal(matchPrefix([{ role: 'assistant', hash: 'x' }], withProvider), 1)
+  assert.equal(matchPrefix([{ role: 'assistant', hash: withProvider[0].hash }], withProvider), 1)
   const without = groups([assistantText('b')])
-  assert.equal(matchPrefix([{ role: 'assistant', hash: 'x', provider: 'antigravity-agent' }], without), 1)
+  assert.equal(matchPrefix([{ role: 'assistant', hash: without[0].hash, provider: 'antigravity-agent' }], without), 1)
 })
 
-test('matchPrefix stops at the first differing non-assistant group', () => {
+test('matchPrefix stops at the first differing group', () => {
   const seen = [{ role: 'user', hash: 'x' }]
   assert.equal(matchPrefix(seen, groups([user('different')])), 0)
 })
 
 test('matchPrefix stops when both sides name different providers', () => {
   const current = groups([assistantText('b', 'claude-agent')])
-  const seen = [{ role: 'assistant', hash: 'x', provider: 'antigravity-agent' }]
+  const seen = [{ role: 'assistant', hash: current[0].hash, provider: 'antigravity-agent' }]
   assert.equal(matchPrefix(seen, current), 0)
+})
+
+test('matchPrefix detects a compaction that replaced earlier history', () => {
+  const before = groups([user('first'), assistantText('reply', 'antigravity-agent'), user('second')])
+  const seen = before.map(({ role, hash, provider }) => ({ role, hash, ...(provider === undefined ? {} : { provider }) }))
+  const compacted = groups([
+    {
+      role: 'user',
+      source: { kind: 'compact-checkpoint', compactionId: 'c1' },
+      content: [{ type: 'text', text: '<compacted-summary>summary of first turn</compacted-summary>' }],
+    },
+    user('second'),
+  ])
+  assert.equal(matchPrefix(seen, compacted), 0)
 })
 
 test('unseenContent wraps history in a checkpoint and keeps the tail outside', async () => {
@@ -100,6 +122,23 @@ test('unseenParts separates prior history from the trailing current request', as
   assert.equal(parts.current.length, 1)
   assert.equal(parts.current[0].text, 'question')
   assert.deepEqual(await unseenContent(messages, 0), [...parts.history, ...parts.current])
+})
+
+test('unseenParts keeps producer-sourced user context in history and names its origin', async () => {
+  const messages = [
+    user('first'),
+    assistantText('reply'),
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'snapshot text' }] },
+    { role: 'user', source: { kind: 'compact-checkpoint' }, content: [{ type: 'text', text: 'checkpoint summary' }] },
+    user('current question'),
+  ]
+  const parts = await unseenParts(messages, 0)
+  assert.equal(parts.current.length, 1)
+  assert.equal(parts.current[0].text, 'current question')
+  const history = parts.history[0].text
+  assert.ok(history.includes('<user source="runtime-context" form="snapshot">'))
+  assert.ok(history.includes('<user source="compact-checkpoint">'))
+  assert.ok(history.includes('checkpoint summary'))
 })
 
 test('splitTextByBytes preserves every character and stays within the byte budget', () => {
@@ -190,6 +229,79 @@ test('systemText reads the system message and options.system', () => {
   assert.equal(systemText({ system: 'top' }), 'top')
   assert.equal(systemText({ messages: [{ role: 'system', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }] }), 'a\n\nb')
   assert.equal(systemText({}), '')
+})
+
+test('systemText strips the provider persona line so model switches keep a stable digest', () => {
+  const one = systemText({ system: 'You are an AI agent powered by DeepSeek.\n\nBe terse.' })
+  const two = systemText({ system: 'You are an AI agent powered by Anthropic.\n\nBe terse.' })
+  assert.equal(one, 'Be terse.')
+  assert.equal(two, 'Be terse.')
+  assert.equal(cleanSystemPrompt('You are a coding assistant powered by X.'), '')
+})
+
+test('unseenParts keeps trailing ambient context out of the current request', async () => {
+  const messages = [
+    user('first'),
+    assistantText('reply'),
+    user('real question'),
+    {
+      role: 'user',
+      source: { kind: 'runtime-context', form: 'snapshot' },
+      content: [{ type: 'text', text: '<system-reminder>ambient</system-reminder>' }],
+    },
+  ]
+  const parts = await unseenParts(messages, 0)
+  assert.equal(parts.current.length, 1)
+  assert.equal(parts.current[0].text, 'real question')
+  assert.ok(parts.history.some((block) => block.text?.includes('ambient') === true), 'ambient context still reaches agy')
+})
+
+test('unseenParts treats a system-reminder-only user turn with no source as ambient', async () => {
+  const messages = [
+    user('real question'),
+    { role: 'user', content: [{ type: 'text', text: '<system-reminder>session relabeled</system-reminder>' }] },
+  ]
+  const parts = await unseenParts(messages, 0)
+  assert.equal(parts.current.length, 1)
+  assert.equal(parts.current[0].text, 'real question')
+})
+
+test('unseenParts keeps trailing producer-sourced context out of the current request', async () => {
+  const messages = [
+    user('real question'),
+    {
+      role: 'user',
+      source: { kind: 'compaction-hint', form: 'notice' },
+      content: [{ type: 'text', text: 'injected notice' }],
+    },
+  ]
+  const parts = await unseenParts(messages, 0)
+  assert.equal(parts.current.length, 1)
+  assert.equal(parts.current[0].text, 'real question')
+  assert.ok(parts.history.some((block) => block.text?.includes('injected notice') === true))
+})
+
+test('developer tool-registry transitions render and fingerprint by tool name', async () => {
+  const withBash = [
+    {
+      role: 'developer',
+      source: { kind: 'tool-registry' },
+      content: [{ type: 'tool-addition', toolName: 'bash' }],
+    },
+    user('hi'),
+  ]
+  const withGrep = [
+    {
+      role: 'developer',
+      source: { kind: 'tool-registry' },
+      content: [{ type: 'tool-addition', toolName: 'grep' }],
+    },
+    user('hi'),
+  ]
+  assert.notEqual(groups(withBash)[0].hash, groups(withGrep)[0].hash)
+  const blocks = await unseenContent(withBash, 0)
+  assert.ok(blocks[0].text.includes('<developer>'))
+  assert.ok(blocks[0].text.includes('<tool-addition name="bash" />'))
 })
 
 test('sessionWorkspace reads the runtime-context working-directory section', () => {

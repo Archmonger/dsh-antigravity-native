@@ -1,10 +1,10 @@
 /** Unit tests for the environment helpers and the durable stores. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, chmodSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, chmodSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BILI_ANTIGRAVITY_UPSTREAM, childEnv, detectBiliOrigin, normalizeBiliOrigin, which, wrapBiliEnv } from '../lib/env.js'
+import { childEnv, STRIPPED_AUTH_ENV_KEYS, which } from '../lib/env.js'
 import { RecordStore, loadCachedModels, saveCachedModels } from '../lib/store.js'
 
 const HOME = mkdtempSync(join(tmpdir(), 'dsh-agy-env-'))
@@ -35,44 +35,20 @@ test('childEnv sets the auto-compact override only when given one', () => {
   assert.equal('AGY_CLI_AUTO_COMPACT_OVERRIDE' in childEnv(undefined, ''), false, 'empty means agy server default')
 })
 
-test('detectBiliOrigin prefers the proxy env and falls back to bili native state', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-agy-bili-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const state = join(dir, 'billion-context')
-  mkdirSync(state, { recursive: true })
-  writeFileSync(join(state, 'proxy-origin'), JSON.stringify({ origin: 'http://127.0.0.1:4321/' }))
-
-  assert.equal(normalizeBiliOrigin('http://127.0.0.1:1234/path'), 'http://127.0.0.1:1234')
-  assert.equal(normalizeBiliOrigin('file:///tmp/proxy'), undefined)
-  assert.equal(
-    detectBiliOrigin({ BILLION_CONTEXT_PROXY: 'http://127.0.0.1:1234/', XDG_STATE_HOME: dir }),
-    'http://127.0.0.1:1234',
-  )
-  assert.equal(
-    detectBiliOrigin({ BILLION_CONTEXT_NATIVE: 'dsh', XDG_STATE_HOME: dir }),
-    'http://127.0.0.1:4321',
-  )
-  assert.equal(detectBiliOrigin({ XDG_STATE_HOME: dir }), undefined, 'only route when bili is active')
-})
-
-test('wrapBiliEnv routes agy like the bili launcher', () => {
-  const env = { NO_PROXY: 'example.com' }
-  wrapBiliEnv(env, 'http://127.0.0.1:18787/')
-  assert.equal(env.CLOUD_CODE_URL, `http://127.0.0.1:18787/bili/${BILI_ANTIGRAVITY_UPSTREAM}`)
-  assert.equal(env.BILLION_CONTEXT_PROXY, 'http://127.0.0.1:18787')
-  assert.equal(env.NO_PROXY, 'example.com,localhost,127.0.0.1,::1')
-
-  const pinned = { CLOUD_CODE_URL: 'https://example.invalid' }
-  wrapBiliEnv(pinned, 'http://127.0.0.1:18787')
-  assert.equal(pinned.CLOUD_CODE_URL, 'https://example.invalid', 'an explicit endpoint is not overridden')
-  assert.equal('BILLION_CONTEXT_PROXY' in pinned, false)
-})
-
-test('childEnv applies bili routing only when an origin is passed', () => {
-  const routed = childEnv(undefined, undefined, undefined, { biliOrigin: 'http://127.0.0.1:18787' })
-  assert.equal(routed.CLOUD_CODE_URL, `http://127.0.0.1:18787/bili/${BILI_ANTIGRAVITY_UPSTREAM}`)
-  const direct = childEnv(undefined, undefined, undefined, {})
-  assert.equal(direct.CLOUD_CODE_URL ?? null, null)
+test('childEnv strips ambient Google credential variables unless asked to keep them', () => {
+  const saved = Object.fromEntries(STRIPPED_AUTH_ENV_KEYS.map((key) => [key, process.env[key]]))
+  for (const key of STRIPPED_AUTH_ENV_KEYS) process.env[key] = 'stray-key'
+  try {
+    const stripped = childEnv(undefined)
+    for (const key of STRIPPED_AUTH_ENV_KEYS) assert.equal(key in stripped, false, `${key} is stripped`)
+    const kept = childEnv(undefined, undefined, undefined, { sanitizeAuth: false })
+    for (const key of STRIPPED_AUTH_ENV_KEYS) assert.equal(kept[key], 'stray-key', `${key} survives when sanitizeAuth is false`)
+  } finally {
+    for (const key of STRIPPED_AUTH_ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
 })
 
 test('which finds executables on PATH and rejects the rest', (t) => {

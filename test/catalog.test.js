@@ -200,3 +200,17 @@ test('an explicit configured contextWindow wins over the default and live report
   await catalog.refresh()
   assert.equal(catalog.models.find((model) => model.id === 'claude-opus-5-5').contextWindow, 123_456)
 })
+
+test('maxContextWindow caps discovered and learned windows', async (t) => {
+  const dir = sandbox(t)
+  const catalog = new ModelCatalog({
+    launch: () => ({ executable: FAKE_AGY, env: process.env, cwd: dir }),
+    maxContextWindow: 500_000,
+  })
+  await catalog.refresh()
+  for (const model of catalog.models) assert.equal(model.contextWindow, 500_000, `${model.id} is capped`)
+  catalog.setContextWindow('gemini-test', 1_048_576)
+  assert.equal(catalog.models.find((model) => model.id === 'gemini-test').contextWindow, 500_000)
+  assert.equal((await catalog.get('gemini-test-high')).contextWindow, 500_000)
+  assert.equal(catalog.knownSizes.get('gemini-test'), 1_048_576, 'the raw learned size is retained')
+})

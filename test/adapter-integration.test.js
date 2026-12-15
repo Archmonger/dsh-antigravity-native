@@ -9,7 +9,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,12 +44,10 @@ const ENV_KEYS = [
   'FAKE_ACP_PROMPTS',
   'FAKE_ACP_TOOL_RESULTS',
   'FAKE_ACP_TICK_MS',
+  'FAKE_ACP_FAIL_PROMPT',
+  'FAKE_AGY_FAIL_PROMPT',
   'ANTIGRAVITY_GEMINI_DIR',
   'ANTIGRAVITY_APP_DATA_DIR',
-  'BILLION_CONTEXT_PROXY',
-  'BILLION_CONTEXT_NATIVE',
-  'XDG_STATE_HOME',
-  'CLOUD_CODE_URL',
 ]
 
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
@@ -59,9 +56,12 @@ const assistant = (text) => ({
   content: [{ type: 'text', text }],
   source: { kind: 'model', provider: 'antigravity-agent' },
 })
-const assistantToolCall = (id, name, args) => ({
+const assistantToolCall = (id, name, args, beforeCall) => ({
   role: 'assistant',
-  content: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }],
+  content: [
+    ...(beforeCall === undefined ? [] : [{ type: 'text', text: beforeCall }]),
+    { type: 'tool-call', id, name, arguments: JSON.stringify(args) },
+  ],
   source: { kind: 'model', provider: 'antigravity-agent' },
 })
 const toolResult = (callId, text) => ({ role: 'tool', toolCallId: callId, content: [{ type: 'text', text }] })
@@ -100,11 +100,6 @@ function sandbox(t, overrides = {}) {
       else process.env[key] = saved[key]
     }
   })
-  // A test process started from a real DSH host may itself be running under
-  // bili; keep that ambient routing out of tests unless one opts in.
-  for (const key of ['BILLION_CONTEXT_PROXY', 'BILLION_CONTEXT_NATIVE', 'XDG_STATE_HOME', 'CLOUD_CODE_URL']) {
-    delete process.env[key]
-  }
   process.env.DSH_HOME = join(dir, 'dsh-home')
   process.env.FAKE_AGY_STATE = join(dir, 'agy-state')
   process.env.FAKE_AGY_STARTUPS = join(dir, 'startups.ndjson')
@@ -175,22 +170,6 @@ function sandbox(t, overrides = {}) {
             .map((line) => JSON.parse(line))
         : [],
   }
-}
-
-/** A tiny stand-in for bili's `/__bili/health` endpoint. */
-async function biliHealthServer(t) {
-  const server = createServer((request, response) => {
-    if (request.url === '/__bili/health') {
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ ok: true }))
-      return
-    }
-    response.writeHead(404)
-    response.end()
-  })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise((resolve) => server.close(resolve)))
-  return `http://127.0.0.1:${server.address().port}`
 }
 
 function adapterFor(config, t) {
@@ -278,7 +257,11 @@ test('a tool round parks the process and resumes with the harness result', async
   const second = await collect(adapter, {
     sessionId: 'session-2',
     model: 'gemini-test',
-    messages: [user('list the files'), assistantToolCall(callId, 'bash', { command: 'ls' }), toolResult(callId, 'file.txt')],
+    messages: [
+      user('list the files'),
+      assistantToolCall(callId, 'bash', { command: 'ls' }, 'Done after running bash.'),
+      toolResult(callId, 'file.txt'),
+    ],
     tools: TOOLS,
   })
   assert.deepEqual(finishOf(second), { kind: 'stop' })
@@ -316,7 +299,7 @@ test('a parked stream-json tool round forwards injected nudges to agy', async (t
     model: 'gemini-test',
     messages: [
       user('list the files'),
-      assistantToolCall(callId, 'bash', { command: 'ls' }),
+      assistantToolCall(callId, 'bash', { command: 'ls' }, 'Done after running bash.'),
       toolResult(callId, 'file.txt'),
       contextMessage('repeat-tool-reminder', reminder),
     ],
@@ -350,7 +333,11 @@ test('the lazy dispatcher surface announces through call_mcp_tool', async (t) =>
   const second = await collect(adapter, {
     sessionId: 'session-3',
     model: 'gemini-test',
-    messages: [user('list the files'), assistantToolCall(callId, 'bash', {}), toolResult(callId, 'file.txt')],
+    messages: [
+      user('list the files'),
+      assistantToolCall(callId, 'bash', { command: 'ls -la' }, 'Done after running bash.'),
+      toolResult(callId, 'file.txt'),
+    ],
     tools: TOOLS,
   })
   assert.deepEqual(finishOf(second), { kind: 'stop' })
@@ -835,7 +822,11 @@ test('the acp transport parks on a harness tool call and resumes with the harnes
   const second = await collect(adapter, {
     sessionId: 'acp-2',
     model: 'gemini-4-neon',
-    messages: [user('list the files'), assistantToolCall(callId, 'bash', { command: 'ls' }), toolResult(callId, 'file.txt')],
+    messages: [
+      user('list the files'),
+      assistantToolCall(callId, 'bash', { command: 'ls' }),
+      toolResult(callId, 'file.txt'),
+    ],
     tools: TOOLS,
   })
   assert.deepEqual(finishOf(second), { kind: 'stop' })
@@ -876,11 +867,11 @@ test('a parked acp tool round forwards injected nudges to agy', async (t) => {
   assert.match(JSON.stringify(results[0].result), new RegExp(reminder))
 })
 
-test('the auto-compact override defaults to the last possible moment and rides the launch env', async (t) => {
+test('the auto-compact override defaults to 990k and rides the launch env', async (t) => {
   const { config, startups } = sandbox(t)
   const adapter = adapterFor(config(), t)
   await collect(adapter, { sessionId: 'env-1', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
-  assert.equal(startups()[0].autoCompact, '100%', 'the default keeps agy compacting only at the window edge')
+  assert.equal(startups()[0].autoCompact, '990000', 'the default compacts at 990k, just below the 1M window')
 
   const custom = adapterFor(config({ autoCompactOverride: '95%' }), t)
   await collect(custom, { sessionId: 'env-2', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
@@ -889,33 +880,6 @@ test('the auto-compact override defaults to the last possible moment and rides t
   const off = adapterFor(config({ autoCompactOverride: '' }), t)
   await collect(off, { sessionId: 'env-3', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
   assert.equal(startups()[2].autoCompact, null, 'an empty override leaves agy server default')
-})
-
-test('agy is routed through the active billion-context proxy unless disabled', async (t) => {
-  const origin = await biliHealthServer(t)
-  const { config, startups } = sandbox(t, { BILLION_CONTEXT_PROXY: origin })
-  const adapter = adapterFor(config(), t)
-  await collect(adapter, {
-    sessionId: 'bili-auto',
-    model: 'gemini-test',
-    messages: [user('hi')],
-    tools: TOOLS,
-  })
-  assert.equal(startups()[0].billionContextProxy, origin)
-  assert.equal(
-    startups()[0].cloudCodeUrl,
-    `${origin}/bili/https://daily-cloudcode-pa.googleapis.com`,
-  )
-
-  const off = adapterFor(config({ biliProxy: 'off' }), t)
-  await collect(off, {
-    sessionId: 'bili-off',
-    model: 'gemini-test',
-    messages: [user('hi')],
-    tools: TOOLS,
-  })
-  assert.equal(startups()[1].cloudCodeUrl, null, 'routing is disabled when biliProxy is off')
-  assert.equal(startups()[1].billionContextProxy, origin, 'the inherited bili env is left untouched')
 })
 
 test('stream-json continues on a later prompt after a completed tool round', async (t) => {
@@ -934,7 +898,11 @@ test('stream-json continues on a later prompt after a completed tool round', asy
   const second = await collect(adapter, {
     sessionId: 'session-tool-3',
     model: 'gemini-test',
-    messages: [user('list the files'), assistantToolCall(callId, 'bash', { command: 'ls' }), toolResult(callId, 'file.txt')],
+    messages: [
+      user('list the files'),
+      assistantToolCall(callId, 'bash', { command: 'ls' }, 'Done after running bash.'),
+      toolResult(callId, 'file.txt'),
+    ],
     tools: TOOLS,
   })
   assert.equal(adapter.entries.get('session-tool-3').process.parked, undefined)
@@ -944,7 +912,7 @@ test('stream-json continues on a later prompt after a completed tool round', asy
     model: 'gemini-test',
     messages: [
       user('list the files'),
-      assistantToolCall(callId, 'bash', { command: 'ls' }),
+      assistantToolCall(callId, 'bash', { command: 'ls' }, 'Done after running bash.'),
       toolResult(callId, 'file.txt'),
       assistant(reply),
       user('what next?'),
@@ -1035,6 +1003,140 @@ test('the acp transport switches model and effort in the live session', async (t
     .filter((call) => call.method === 'session/set_model')
     .map((call) => call.modelId)
   assert.deepEqual(models, ['gemini-4-neon-high', 'gemini-4-carbon-high'])
+})
+
+test('a compaction call runs ephemerally and leaves the warm session and record untouched', async (t) => {
+  const { config, acpStartups, acpPrompts } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const first = await collect(adapter, {
+    sessionId: 'acp-compaction',
+    model: 'gemini-4-neon',
+    messages: [user('first')],
+    tools: TOOLS,
+  })
+  const before = { ...adapter.store.get('acp-compaction') }
+  const launchesBefore = acpStartups().filter((call) => call.method === 'argv').length
+
+  const summary = await collect(adapter, {
+    sessionId: 'acp-compaction',
+    purpose: 'compaction',
+    model: 'gemini-4-neon',
+    messages: [user('first'), assistant(textOf(first)), user('Summarize the conversation so far.')],
+    tools: TOOLS,
+  })
+  assert.deepEqual(finishOf(summary), { kind: 'stop' })
+  assert.equal(
+    acpStartups().filter((call) => call.method === 'argv').length,
+    launchesBefore + 1,
+    'compaction never runs inside the warm conversation',
+  )
+  const prompts = acpPrompts().map((entry) => blocksText(entry.prompt))
+  assert.equal(prompts.length, 2, 'the compaction prompt was the only new prompt')
+  assert.match(prompts[1], /Summarize the conversation so far/)
+  const record = adapter.store.get('acp-compaction')
+  assert.equal(record.conversationId, before.conversationId)
+  assert.deepEqual(record.seen, before.seen, 'the side call does not mark its messages as seen')
+  assert.equal(record.interrupted, before.interrupted)
+
+  const next = await collect(adapter, {
+    sessionId: 'acp-compaction',
+    model: 'gemini-4-neon',
+    messages: [
+      user('first'),
+      assistant(textOf(first)),
+      user('Summarize the conversation so far.'),
+      assistant(textOf(summary)),
+      user('follow up'),
+    ],
+    tools: TOOLS,
+  })
+  assert.deepEqual(finishOf(next), { kind: 'stop' })
+  assert.equal(
+    acpStartups().filter((call) => call.method === 'argv').length,
+    launchesBefore + 1,
+    'the warm main process is still the one serving the next turn',
+  )
+  assert.equal(adapter.store.get('acp-compaction').conversationId, before.conversationId)
+})
+
+test('a failed compaction never pollutes the warm conversation', async (t) => {
+  const { config, acpStartups } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const first = await collect(adapter, {
+    sessionId: 'acp-compaction-fail',
+    model: 'gemini-4-neon',
+    messages: [user('first')],
+    tools: TOOLS,
+  })
+  const before = { ...adapter.store.get('acp-compaction-fail') }
+  const launchesBefore = acpStartups().filter((call) => call.method === 'argv').length
+  process.env.FAKE_ACP_FAIL_PROMPT = '1'
+  try {
+    await assert.rejects(
+      collect(adapter, {
+        sessionId: 'acp-compaction-fail',
+        purpose: 'compaction',
+        model: 'gemini-4-neon',
+        messages: [user('first'), assistant(textOf(first)), user('Summarize the conversation so far.')],
+        tools: TOOLS,
+      }),
+    )
+  } finally {
+    process.env.FAKE_ACP_FAIL_PROMPT = '0'
+  }
+  assert.deepEqual(adapter.store.get('acp-compaction-fail'), before, 'failed side call did not rewrite the record')
+  const next = await collect(adapter, {
+    sessionId: 'acp-compaction-fail',
+    model: 'gemini-4-neon',
+    messages: [user('first'), assistant(textOf(first)), user('follow up')],
+    tools: TOOLS,
+  })
+  assert.deepEqual(finishOf(next), { kind: 'stop' })
+  assert.equal(acpStartups().filter((call) => call.method === 'argv').length, launchesBefore + 1)
+  assert.equal(adapter.store.get('acp-compaction-fail').conversationId, before.conversationId)
+})
+
+test('an ephemeral setup failure reports the real error and releases resources', async (t) => {
+  const { config } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  adapter.hostFetch.ensure = async () => {
+    throw new Error('bridge unavailable')
+  }
+  await assert.rejects(
+    collect(adapter, {
+      sessionId: 'ephemeral-failure',
+      purpose: 'title',
+      model: 'gemini-4-neon',
+      messages: [user('give this a title')],
+    }),
+    /bridge unavailable/,
+  )
+})
+
+test('a changed tool surface restarts the ACP session and resumes the conversation', async (t) => {
+  const { config, acpStartups } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const first = await collect(adapter, {
+    sessionId: 'acp-tools-fingerprint',
+    model: 'gemini-4-neon',
+    messages: [user('first')],
+    tools: TOOLS,
+  })
+  const conversationId = adapter.store.get('acp-tools-fingerprint').conversationId
+  const launchesBefore = acpStartups().filter((call) => call.method === 'argv').length
+  const changed = [{ ...TOOLS[0], description: 'Changed description' }]
+  const second = await collect(adapter, {
+    sessionId: 'acp-tools-fingerprint',
+    model: 'gemini-4-neon',
+    messages: [user('first'), assistant(textOf(first)), user('second')],
+    tools: changed,
+  })
+  assert.deepEqual(finishOf(second), { kind: 'stop' })
+  assert.equal(acpStartups().filter((call) => call.method === 'argv').length, launchesBefore + 1)
+  assert.ok(
+    acpStartups().some((call) => call.method === 'session/resume' && call.sessionId === conversationId),
+    'the changed surface resumes the same agy conversation',
+  )
 })
 
 test('the acp transport resumes a recorded conversation after a restart', async (t) => {
@@ -1258,12 +1360,52 @@ test('the stream-json transport splits a large fresh replay into acknowledged co
   await collect(adapter, {
     sessionId: 'stream-replay-chunks',
     model: 'gemini-test',
-    messages: [...messages, assistant('echo'), user('again')],
+    messages: [...messages, assistant(textOf(first)), user('again')],
     tools: TOOLS,
   })
   const after = agyPrompts().map((entry) => entry.prompt)
   assert.equal(after.length, 4)
   assert.equal(after.at(-1), 'again')
+})
+
+test('a failed chunked acp replay clears the record so the next attempt replays fresh', async (t) => {
+  const { config, acpPrompts, acpStartups } = sandbox(t, {
+    FAKE_ACP_SCENARIO: 'thought',
+    FAKE_ACP_FAIL_PROMPT: '2',
+  })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const oldTurn = `OLD-START ${'x'.repeat(150_000)} OLD-END`
+  const messages = [user(oldTurn), assistant('old reply'), user('question now')]
+  const options = { sessionId: 'acp-replay-failure', model: 'gemini-4-neon', messages, tools: TOOLS }
+  await assert.rejects(collect(adapter, options), /fake prompt failure/)
+  assert.equal(adapter.store.get('acp-replay-failure'), undefined, 'a partial chunk replay is not marked seen')
+
+  process.env.FAKE_ACP_FAIL_PROMPT = '0'
+  const next = await collect(adapter, options)
+  assert.deepEqual(finishOf(next), { kind: 'stop' })
+  const calls = acpStartups().map((entry) => entry.method)
+  assert.equal(calls.filter((method) => method === 'session/new').length, 2, 'the retry opens a fresh conversation')
+  assert.ok(!calls.includes('session/resume'), 'the retry must not resume the incomplete conversation')
+  const prompts = acpPrompts().map((entry) => blocksText(entry.prompt))
+  assert.equal(prompts.at(-1), 'question now')
+})
+
+test('a failed chunked stream-json replay clears the record so the next attempt replays fresh', async (t) => {
+  const { config, agyPrompts, startups } = sandbox(t, { FAKE_AGY_FAIL_PROMPT: '2' })
+  const adapter = adapterFor(config(), t)
+  const oldTurn = `OLD-START ${'x'.repeat(150_000)} OLD-END`
+  const messages = [user(oldTurn), assistant('old reply'), user('stream-current')]
+  const options = { sessionId: 'stream-replay-failure', model: 'gemini-test', messages, tools: TOOLS }
+  await assert.rejects(collect(adapter, options), /fake prompt failure/)
+  assert.equal(adapter.store.get('stream-replay-failure'), undefined, 'a partial chunk replay is not marked seen')
+
+  process.env.FAKE_AGY_FAIL_PROMPT = '0'
+  const next = await collect(adapter, options)
+  assert.deepEqual(finishOf(next), { kind: 'stop' })
+  const launched = startups()
+  assert.equal(launched.length, 2, 'the retry launches a fresh process')
+  assert.equal(launched[1].conversation ?? undefined, undefined, 'the retry must not resume the incomplete conversation')
+  assert.equal(agyPrompts().at(-1).prompt, 'stream-current')
 })
 
 test('an oversized current request is split across acknowledged parts before the final part', async (t) => {

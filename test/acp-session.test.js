@@ -345,6 +345,54 @@ test('a new prompt resets the per-prompt cumulative turnUsage baseline', async (
   await session.stop()
 })
 
+test('an in-band API error aborts the prompt and cancels agy', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) {
+      assert.notEqual(event.type, 'message_delta', 'the warning line must not be shown as model text')
+    }
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  feedUpdate(stdout, 'agent_message_chunk', {
+    content: { type: 'text', text: '⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): quota exhausted' },
+    messageId: 'err',
+  })
+  await assert.rejects(draining, (error) => error.code === 'RATE_LIMIT')
+  const messages = written.flatMap((chunk) =>
+    chunk
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line)),
+  )
+  await until(() => messages.some((message) => message.method === 'session/cancel'))
+  assert.equal(session.ended, false, 'cancelling keeps the ACP process for a later turn')
+  await session.stop()
+})
+
+test('the transient stream-interrupted notice is not delivered as text', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const collected = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  feedUpdate(stdout, 'agent_message_chunk', {
+    content: { type: 'text', text: '⚠ The stream was interrupted. Please continue the task you were working on.' },
+    messageId: 'notice',
+  })
+  feedUpdate(stdout, 'agent_message_chunk', { content: { type: 'text', text: 'real answer' }, messageId: 'answer' })
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } })}\n`,
+  )
+  await draining
+  const text = collected.filter((event) => event.type === 'message_delta').map((event) => event.text).join('')
+  assert.equal(text, 'real answer')
+  await session.stop()
+})
+
 test('multiple calls in one prompt report the latest call, not their sum', async (t) => {
   const { session, stdout, written } = await openSession(t)
   const collected = []
