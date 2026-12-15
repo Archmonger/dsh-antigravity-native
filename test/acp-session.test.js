@@ -268,6 +268,46 @@ test('usage_update streams mid-turn and dedupes with the terminal result', async
   await session.stop()
 })
 
+test('usage_update reports the context window size once per change', async (t) => {
+  const sizes = []
+  const { session, stdout, written } = await openSession(t, { onContextWindow: (size) => sizes.push(size) })
+  const collected = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  // The session-open report carries no turnUsage, but its `size` is the
+  // window: it must still reach the callback.
+  feedUpdate(stdout, 'usage_update', { used: 0, size: 1048576 })
+  await until(() => sizes.length === 1)
+  // A repeated size does not re-fire; the mid-turn report still streams its
+  // usage breakdown beside the same window.
+  feedUpdate(stdout, 'usage_update', {
+    used: 10422,
+    size: 1048576,
+    _meta: { antigravity: { turnUsage: { inputTokens: 12437, outputTokens: 587, totalTokens: 20592 } } },
+  })
+  await until(() => collected.some((event) => event.type === 'usage'))
+  // Junk sizes are ignored.
+  feedUpdate(stdout, 'usage_update', { used: 1, size: 0 })
+  feedUpdate(stdout, 'usage_update', { used: 1, size: 'huge' })
+  feedUpdate(stdout, 'usage_update', { used: 1, size: -1 })
+  assert.deepEqual(sizes, [1048576], 'only the first valid, changed size fires')
+  assert.equal(session.contextWindowSize, 1048576)
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  stdout.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: promptId,
+      result: { stopReason: 'end_turn', usage: { inputTokens: 12437, outputTokens: 587, totalTokens: 20592 } },
+    })}\n`,
+  )
+  await draining
+  assert.equal(collected.filter((event) => event.type === 'usage').length, 1, 'the size-only report streams no usage event')
+  await session.stop()
+})
+
 test('per-step usage is the delta against the cumulative report', async (t) => {
   const { session, stdout, written } = await openSession(t)
   const collected = []

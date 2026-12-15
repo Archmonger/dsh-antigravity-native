@@ -105,3 +105,27 @@ test('non-model lines from `agy models` are skipped', async (t) => {
   assert.deepEqual(models.map((model) => model.id), ['auto', 'gemini-x'])
   assert.equal(models[1].name, 'Gemini X')
 })
+
+test('setContextWindow stamps entries, survives a re-probe, and feeds unknown ids', async (t) => {
+  const dir = sandbox(t)
+  const launch = () => ({ executable: FAKE_AGY, env: process.env, cwd: dir })
+  const catalog = new ModelCatalog({ launch, models: () => undefined })
+  await catalog.refresh()
+  assert.equal(catalog.models.find((model) => model.id === 'gemini-test').contextWindow, 200_000)
+  assert.equal(catalog.setContextWindow('gemini-test', 1_048_576), true)
+  assert.equal(catalog.models.find((model) => model.id === 'gemini-test').contextWindow, 1_048_576)
+  const cached = JSON.parse(readFileSync(cachePath(dir), 'utf8'))
+  assert.equal(cached.models.find((model) => model.id === 'gemini-test').contextWindow, 1_048_576, 'the learned window rides the cache')
+  // A re-probe rebuilds entries from the CLI listing (which carries no
+  // window); the learned size must survive.
+  await catalog.refresh()
+  assert.equal(catalog.models.find((model) => model.id === 'gemini-test').contextWindow, 1_048_576, 'the learned window survives a re-probe')
+  // Unknown ids get the learned size through get().
+  assert.equal((await catalog.get('some-other-model')).contextWindow, 200_000)
+  catalog.setContextWindow('some-other-model', 32_768)
+  assert.equal((await catalog.get('some-other-model')).contextWindow, 32_768)
+  // Junk sizes and ids are rejected without touching the entry.
+  assert.equal(catalog.setContextWindow('gemini-test', 0), false)
+  assert.equal(catalog.setContextWindow('', 100), false)
+  assert.equal(catalog.models.find((model) => model.id === 'gemini-test').contextWindow, 1_048_576)
+})
