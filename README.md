@@ -69,8 +69,9 @@ Then pick an `antigravity-agent` model per agent, or set
 | `executable` | `agy` from `PATH` | The Antigravity CLI to run. |
 | `models` | auto-discovered | Pins or extends the model list. |
 | `maxOutputTokens` | unset | Caps the model's output. |
-| `denyTools` | broad built-in list | Replaces the agy built-in deny list. |
-| `settings` | permission baseline | Merged over the plugin's `--settings` document. |
+| `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
+| `settings` | permission baseline | Merged over the plugin's permissions document. |
+| `cliDirName` | `dsh-antigravity-agent` | The agy cli subdirectory holding the plugin's permissions file. |
 | `extraArgs` | `[]` | Extra argv appended to every launch. |
 | `cwd` | the harness's cwd | Working directory for agy. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
@@ -85,6 +86,31 @@ Client Protocol over the child's stdio (JSON-RPC: `initialize`, `session/new`
 with the harness MCP bridge, `session/set_model`, `session/set_config_option`
 for the thinking level, `session/prompt`, `session/request_permission`). The
 older `stream-json` transport remains available with `transport: "stream-json"`.
+
+### Tool policy
+
+agy's permission grants are `action(target)` strings, not tool names — bare
+names like `run_command` are invalid grant strings agy discards. The plugin
+therefore denies agy's sensitive built-ins through the action vocabulary:
+`command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)`
+(a write implies the read; `edit_file` is covered by `write_file`), with the
+harness MCP bridge allowed via `mcp(dsh-harness/*)`.
+
+On the `acp` transport the policy is written to a permissions file in a
+dedicated cli directory (`~/.gemini/antigravity-cli/<cliDirName>/settings.json`,
+overridable with `cliDirName`, `ANTIGRAVITY_GEMINI_DIR` or `--gemini-dir`
+extra args) and the launch names it with `--cli_dir_name`; `agy acp` has no
+inline `--settings` flag. Conversations stay in the shared app-data directory,
+so resume is unaffected. The `stream-json` transport passes the same document
+inline as `--settings`.
+
+These denials are enforced inside agy: the tool call fails before the client
+permission gate and the model continues with the error. A rejection at the
+client gate would instead end the turn after the reasoning streamed so far
+(verified against agy 1.5.30), so the gate allows every request and warns on
+unmapped names. As a safety net, a turn that ends at a clean stop without any
+text or tool-call content — the agent stopping internally mid-thought — is
+surfaced as an error instead of an empty "completed" turn.
 
 Thinking rendering lives on the `acp` transport: the protocol defines
 `agent_thought_chunk` notifications, and the plugin maps them onto DSH

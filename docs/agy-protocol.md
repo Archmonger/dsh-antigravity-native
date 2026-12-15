@@ -21,11 +21,25 @@ agy --input-format stream-json --output-format stream-json \
   MCP server is registered in the global `~/.gemini/config/mcp_config.json`
   while the plugin is loaded and removed on dispose.
 - `--settings` carries the permission baseline: allow
-  `mcp(dsh-harness/*)`, deny the Antigravity built-in tool names (see
-  `DEFAULT_DENY` in `lib/adapter.js`). **CONFIRMED**: the deny list must use
-  the real tool ids enumerated in the `init` event's `tools` array; Claude-style
-  names and some others (`list_plugin_accounts`) are rejected with
-  `ignoring invalid grant string` warnings and match nothing.
+  `mcp(dsh-harness/*)`, deny agy's sensitive built-in ACTIONS (see
+  `ACTION_DENY` in `lib/adapter.js`). **CORRECTED 2026-12-14**: agy's
+  permission grants are `action(target)` strings, not tool names — bare
+  tool names like `run_command` are invalid grant strings that agy discards
+  with `ignoring invalid grant string` warnings and that match nothing (the
+  old tool-name deny list was a silent no-op). The action vocabulary is
+  `read_file`, `write_file`, `read_url`, `execute_url`, `command`,
+  `unsandboxed`, `mcp` (https://antigravity.google/docs/permissions/);
+  `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)` and
+  `execute_url(*)` cover the sensitive built-ins, and agy enforces them
+  internally: the tool call fails before the client permission gate and the
+  model continues with the error. A rejection at the client gate would
+  instead END the turn (verified against agy 1.5.30: the `reject` and
+  `cancelled` outcomes both terminate the prompt after the reasoning
+  streamed so far), so the ACP gate allows every request. `agy acp` has no
+  inline `--settings` flag: the same document is written to
+  `~/.gemini/antigravity-cli/<cliDirName>/settings.json` and the launch
+  names it with `--cli_dir_name` (conversations stay in the shared
+  app-data dir, so resume is unaffected).
 - agy has no system-prompt flag and no hot model switch: the system text is
   prepended to the first user message, and a settings change restarts the
   process (resuming the conversation).
@@ -108,8 +122,9 @@ carries `output`) is correctly skipped as an already-announced call.
 1. ~~Environment forwarding~~ → **CONFIRMED** (see MCP bridge).
 2. ~~Tool surface shape~~ → **CONFIRMED lazy**, dispatcher params capitalized
    (see MCP bridge).
-3. ~~Built-in tool action names for the deny list~~ → **CONFIRMED**: use the
-   `init` event's `tools` array ids; see `DEFAULT_DENY`.
+3. ~~Built-in tool action names for the deny list~~ → **CORRECTED 2026-12-14**:
+   deny entries must be `action(target)` grant strings (`command(*)`,
+   `read_file(*)`, …), not the `init` event's tool ids; see `ACTION_DENY`.
 4. ~~Reasoning stream format~~ → no reasoning-text deltas observed; usage
    carries `thinking_tokens`. Variant matchers kept.
 ## Agent Client Protocol surface (`agy acp`, verified 2026-12-14, agy 1.5.30)
@@ -141,6 +156,11 @@ Verified facts:
   `{sessionId, toolCall, options}`; answer
   `{result:{outcome:{outcome:'selected', optionId}}}`. Harness tools arrive
   as `call_mcp_tool` with capitalized `Arguments`/`ServerName`/`ToolName`.
+  **The answer must always allow**: a `reject`/`cancelled` outcome ends the
+  prompt after the reasoning streamed so far (verified 2026-12-14 — no
+  non-fatal answer exists), so sensitive built-ins are denied internally by
+  the launch settings file instead, and the gate allows + warns on unmapped
+  names.
 - **Thinking content is not emitted:** with `thought_level: xhigh` and
   `thoughtTokens > 0` in the usage, no `agent_thought_chunk` arrives on
   `gemini-4-neon`, `gemini-4-hydrogen` or `claude-opus-5-5`; saved

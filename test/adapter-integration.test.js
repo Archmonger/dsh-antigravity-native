@@ -40,6 +40,8 @@ const ENV_KEYS = [
   'FAKE_ACP_TOOL_ARGS',
   'FAKE_ACP_STARTUPS',
   'FAKE_ACP_TICK_MS',
+  'ANTIGRAVITY_GEMINI_DIR',
+  'ANTIGRAVITY_APP_DATA_DIR',
 ]
 
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
@@ -78,6 +80,9 @@ function sandbox(t, overrides = {}) {
   process.env.FAKE_ACP_STATE = join(dir, 'fake-acp-state')
   process.env.FAKE_ACP_STARTUPS = join(dir, 'fake-acp-startups.ndjson')
   process.env.FAKE_ACP_TICK_MS = '1'
+  // The plugin writes its permissions file under the agy gemini dir; keep
+  // that write inside the scratch directory.
+  process.env.ANTIGRAVITY_GEMINI_DIR = join(dir, 'gemini-home')
   for (const [key, value] of Object.entries(overrides)) process.env[key] = value
   return {
     dir,
@@ -362,7 +367,26 @@ test('launch flags carry the model, the settings baseline and the session socket
   assert.equal(args.conversation, undefined, 'a fresh launch carries no conversation')
   assert.equal(args.socketSet, true, 'the session socket travels in the environment')
   assert.deepEqual(args.settings.permissions.allow, ['mcp(dsh-harness/*)'])
-  assert.ok(args.settings.permissions.deny.includes('command'))
+  assert.ok(args.settings.permissions.deny.includes('command(*)'), 'the action deny baseline is always applied')
+  assert.ok(args.settings.permissions.deny.includes('command'), 'user denyTools entries are appended to the baseline')
+})
+
+test('the acp transport writes the permissions file into a dedicated cli dir', async (t) => {
+  const { config, dir, acpStartups } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  await collect(adapter, {
+    sessionId: 'acp-3',
+    model: 'gemini-4-neon',
+    messages: [user('hi')],
+  })
+  const settingsPath = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-agent', 'settings.json')
+  const doc = JSON.parse(readFileSync(settingsPath, 'utf8'))
+  assert.deepEqual(doc.permissions.allow, ['mcp(dsh-harness/*)'])
+  assert.deepEqual(doc.permissions.deny, ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'])
+  const launch = acpStartups()[0]
+  assert.equal(launch.method, 'argv', 'the fake records its launch argv first')
+  assert.ok(launch.argv.includes('--cli_dir_name'), 'the launch names the cli dir holding the settings file')
+  assert.equal(launch.argv[launch.argv.indexOf('--cli_dir_name') + 1], 'dsh-antigravity-agent')
 })
 
 test('the auto model launches agy without a --model flag', async (t) => {
@@ -504,7 +528,7 @@ test('the acp transport streams thinking as reasoning blocks', async (t) => {
   )
   assert.equal(textOf(chunks), 'The sky is blue. Because of scattering.')
   assert.deepEqual(finishOf(chunks), { kind: 'stop' })
-  const calls = acpStartups()
+  const calls = acpStartups().filter((call) => call.method !== 'argv')
   assert.deepEqual(
     calls.map((call) => call.method),
     ['session/new', 'session/set_model', 'session/set_config_option'],

@@ -50,6 +50,9 @@ const TICK_MS = Number(process.env.FAKE_ACP_TICK_MS ?? '1')
 if (STATE_DIR !== undefined) mkdirSync(STATE_DIR, { recursive: true })
 if (STARTUPS_OUT !== undefined) mkdirSync(dirname(STARTUPS_OUT), { recursive: true })
 
+/** The launch argv, so tests can assert the flags the adapter passed. */
+if (STARTUPS_OUT !== undefined) appendFileSync(STARTUPS_OUT, `${JSON.stringify({ method: 'argv', argv: process.argv.slice(2) })}\n`)
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 let current = undefined

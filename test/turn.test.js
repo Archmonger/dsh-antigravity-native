@@ -20,6 +20,7 @@ test('a mid-turn usage event republishes the snapshot as a live meter chunk', ()
   const snapshot = { inputTokens: 12437, outputTokens: 587, totalTokens: 20592, cacheReadTokens: 7568 }
   const { turn } = harness({ usageSnapshot: () => snapshot })
   assert.deepEqual(turn.push({ type: 'usage' }), [{ type: 'usage', usage: snapshot }])
+  turn.push({ type: 'message_delta', text: 'Hello', messageId: 'm1' })
   turn.push({ type: 'result', stop_reason: 'end_turn' })
   assert.deepEqual(turn.push({ type: 'usage' }), [], 'usage stops streaming once the turn is finished')
 })
@@ -108,9 +109,12 @@ test('quiescence without a tool announcement is inert', () => {
 
 test('a result finishes with stop and publishes usage', () => {
   const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 100, outputTokens: 20 }) })
+  turn.push({ type: 'message_delta', text: 'Hello', messageId: 'm1' })
   const chunks = turn.push({ type: 'result', status: 'SUCCESS', usage: {} })
-  assert.deepEqual(chunks.map((chunk) => chunk.type), ['usage', 'finish'])
-  assert.deepEqual(chunks[1].reason, { kind: 'stop' })
+  const finish = chunks.find((chunk) => chunk.type === 'finish')
+  assert.ok(finish, 'the turn finishes')
+  assert.deepEqual(finish.reason, { kind: 'stop' })
+  assert.ok(chunks.some((chunk) => chunk.type === 'usage'), 'the usage snapshot is published')
   assert.equal(turn.push({ type: 'result', status: 'SUCCESS' }).length, 0, 'a second result is inert')
 })
 
@@ -122,8 +126,29 @@ test('max_tokens finish reason is surfaced', () => {
 
 test('empty usage publishes no usage chunk', () => {
   const { turn } = harness({ usageSnapshot: () => ({ inputTokens: 0, outputTokens: 0 }) })
+  turn.push({ type: 'message_delta', text: 'Hello', messageId: 'm1' })
   const chunks = turn.push({ type: 'result', status: 'SUCCESS' })
-  assert.deepEqual(chunks.map((chunk) => chunk.type), ['finish'])
+  assert.deepEqual(chunks.filter((chunk) => chunk.type === 'usage'), [])
+  assert.ok(chunks.some((chunk) => chunk.type === 'finish'))
+})
+
+test('a result with no reply content ends the turn as an error', () => {
+  const { turn } = harness()
+  turn.push({ type: 'thought_delta', text: 'Let me think about this.', messageId: 'm1' })
+  assert.throws(
+    () => turn.push({ type: 'result', stop_reason: 'end_turn' }),
+    /ended the turn without any reply content/,
+    'a turn that streamed reasoning but no text or tool call is an internal stop, not an empty success',
+  )
+})
+
+test('a failed prompt result passes through the empty-reply net', () => {
+  const { turn } = harness()
+  const chunks = turn.push({ type: 'result', _error: new Error('prompt failed') })
+  assert.ok(
+    chunks.some((chunk) => chunk.type === 'finish'),
+    'the read loop surfaces the _error itself; the net must not mask it',
+  )
 })
 
 test('init verifies the harness MCP server connected', () => {

@@ -179,15 +179,33 @@ test('thought and message chunks map to deltas and the prompt result finishes th
   await session.stop()
 })
 
-test('harness tools are allowed and everything else denied', async (t) => {
-  const { session, stdout, written } = await openSession(t)
+test('the gate allows everything: a rejection would end the turn', async (t) => {
+  const warnings = []
+  // The logger formats `%s`-style placeholders like the host's does.
+  const fmt = (text, ...args) => {
+    let i = 0
+    return String(text).replace(/%[sd]/g, () => String(args[i++] ?? ''))
+  }
+  const { session, stdout, written } = await openSession(t, {
+    log: {
+      warn: (text, ...args) => warnings.push(fmt(text, ...args)),
+      debug: () => {},
+    },
+  })
   feedPermission(stdout, 90, 'mcp_dsh-harness_bash', { command: 'ls' })
   await until(() => updatesOf(written).some((message) => message.id === 90))
   feedPermission(stdout, 91, 'run_command', { CommandLine: 'rm -rf /' })
   await until(() => updatesOf(written).some((message) => message.id === 91))
   const outcomes = Object.fromEntries(updatesOf(written).map((message) => [message.id, message.result.outcome.optionId]))
   assert.equal(outcomes[90], 'allow', 'a mapped harness tool may run')
-  assert.equal(outcomes[91], 'deny', 'built-ins never reach the harness')
+  assert.equal(
+    outcomes[91],
+    'allow',
+    'a reject or cancelled answer ends the turn after the reasoning streamed so far; ' +
+      'the launch-time settings deny agy sensitive actions internally instead',
+  )
+  assert.equal(warnings.length, 1, 'the unmapped built-in is logged for follow-up')
+  assert.match(warnings[0], /unmapped tool run_command/)
   await session.stop()
 })
 
