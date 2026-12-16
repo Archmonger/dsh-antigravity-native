@@ -38,13 +38,13 @@ test('groups skips system messages and fingerprints roles and content', () => {
   const messages = [
     { role: 'system', content: [{ type: 'text', text: 'be nice' }] },
     user('hello'),
-    assistantText('hi', 'antigravity-agent'),
+    assistantText('hi', 'antigravity-native'),
   ]
   const result = groups(messages)
   assert.equal(result.length, 2)
   assert.equal(result[0].role, 'user')
   assert.equal(result[1].role, 'assistant')
-  assert.equal(result[1].provider, 'antigravity-agent')
+  assert.equal(result[1].provider, 'antigravity-native')
 })
 
 test('groups includes republished runtime context and compaction checkpoints', () => {
@@ -65,20 +65,20 @@ test('groups includes republished runtime context and compaction checkpoints', (
 })
 
 test('matchPrefix rejects an assistant reply that was edited or rewritten', () => {
-  const messages = [user('a'), assistantText('b', 'antigravity-agent')]
+  const messages = [user('a'), assistantText('b', 'antigravity-native')]
   const current = groups(messages)
   const seen = [
     { role: 'user', hash: current[0].hash },
-    { role: 'assistant', hash: 'different-content', provider: 'antigravity-agent' },
+    { role: 'assistant', hash: 'different-content', provider: 'antigravity-native' },
   ]
   assert.equal(matchPrefix(seen, current), 1)
 })
 
 test('matchPrefix matches assistant groups when only one side names a provider', () => {
-  const withProvider = groups([assistantText('b', 'antigravity-agent')])
+  const withProvider = groups([assistantText('b', 'antigravity-native')])
   assert.equal(matchPrefix([{ role: 'assistant', hash: withProvider[0].hash }], withProvider), 1)
   const without = groups([assistantText('b')])
-  assert.equal(matchPrefix([{ role: 'assistant', hash: without[0].hash, provider: 'antigravity-agent' }], without), 1)
+  assert.equal(matchPrefix([{ role: 'assistant', hash: without[0].hash, provider: 'antigravity-native' }], without), 1)
 })
 
 test('matchPrefix stops at the first differing group', () => {
@@ -88,12 +88,12 @@ test('matchPrefix stops at the first differing group', () => {
 
 test('matchPrefix stops when both sides name different providers', () => {
   const current = groups([assistantText('b', 'claude-agent')])
-  const seen = [{ role: 'assistant', hash: current[0].hash, provider: 'antigravity-agent' }]
+  const seen = [{ role: 'assistant', hash: current[0].hash, provider: 'antigravity-native' }]
   assert.equal(matchPrefix(seen, current), 0)
 })
 
 test('matchPrefix detects a compaction that replaced earlier history', () => {
-  const before = groups([user('first'), assistantText('reply', 'antigravity-agent'), user('second')])
+  const before = groups([user('first'), assistantText('reply', 'antigravity-native'), user('second')])
   const seen = before.map(({ role, hash, provider }) => ({ role, hash, ...(provider === undefined ? {} : { provider }) }))
   const compacted = groups([
     {
@@ -220,7 +220,7 @@ test('replyGroup fingerprints like groups does', () => {
   const reply = [{ type: 'text', text: 'hello' }, { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' }]
   const group = replyGroup(reply)
   assert.equal(group.role, 'assistant')
-  assert.equal(group.provider, 'antigravity-agent')
+  assert.equal(group.provider, 'antigravity-native')
   const fromMessages = groups([{ role: 'assistant', content: reply }])
   assert.equal(group.hash, fromMessages[0].hash)
 })

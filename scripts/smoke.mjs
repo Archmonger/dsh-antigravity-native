@@ -29,7 +29,7 @@ if (EXECUTABLE === undefined && which('agy') === undefined) {
   process.exit(1)
 }
 
-const scratch = mkdtempSync(join(tmpdir(), 'dsh-antigravity-agent-'))
+const scratch = mkdtempSync(join(tmpdir(), 'dsh-antigravity-native-'))
 process.env.DSH_HOME = scratch
 const { AntigravityAdapter } = await import('../lib/adapter.js')
 
@@ -38,7 +38,7 @@ const MODEL = process.env.AGY_MODEL
 const system = (text) => ({ role: 'system', content: [{ type: 'text', text }], source: { kind: 'system-prompt' } })
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (content) =>
-  ({ role: 'assistant', content, source: { kind: 'model', provider: 'antigravity-agent', model: MODEL ?? 'default' } })
+  ({ role: 'assistant', content, source: { kind: 'model', provider: 'antigravity-native', model: MODEL ?? 'default' } })
 const toolResult = (id, text) => ({
   role: 'tool',
   content: [{ type: 'text', text }],
@@ -81,7 +81,7 @@ const sessionId = `smoke-${Date.now()}`
 
 try {
   const first = await step('turn 1', {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: MODEL,
     sessionId,
     messages: [base, user('Reply with exactly: hola')],
@@ -90,7 +90,7 @@ try {
 
   // DSH would persist this assistant message and append the next user message.
   await step('turn 2 (resume)', {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: MODEL,
     sessionId,
     messages: [
@@ -114,7 +114,7 @@ try {
   const toolHistory = [base, user('Call the echo tool with text "ping", then tell me what it returned.')]
   const toolSession = `smoke-tool-${Date.now()}`
   const toolTurn = await step('tool round', {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: MODEL,
     sessionId: toolSession,
     messages: toolHistory,
@@ -127,7 +127,7 @@ try {
     throw new Error(`agy's echo call did not carry its text argument (emitted ${call.arguments})`)
   }
   await step('tool continuation', {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: MODEL,
     sessionId: toolSession,
     messages: [...toolHistory, assistant(toolTurn.blocks), toolResult(call.id, 'pong')],

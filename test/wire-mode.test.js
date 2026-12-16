@@ -73,7 +73,7 @@ const user = (value, source) => ({ role: 'user', content: text(value), ...(sourc
 const assistant = (value, extra = {}) => ({
   role: 'assistant',
   content: text(value),
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
   ...extra,
 })
 
@@ -83,7 +83,7 @@ test('OpenAI wire roundtrip keeps every message, tool call, source and metadata'
     updates: [{ messageId: 'm1', additions: [{ name: 'bash' }] }],
   }
   const options = {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-4-neon',
     reasoningEffort: 'high',
     sessionId: 'session-wire',
@@ -131,7 +131,7 @@ test('OpenAI wire roundtrip keeps every message, tool call, source and metadata'
   assert.equal(restored.purpose, 'compaction')
   assert.equal(restored.model, 'gemini-4-neon')
   assert.equal(restored.reasoningEffort, 'high')
-  assert.equal(restored.provider, 'antigravity-agent')
+  assert.equal(restored.provider, 'antigravity-native')
   assert.deepEqual(restored.toolHistory, toolHistory)
   assert.equal(restored.tools[0].name, 'read_file')
   assert.equal(restored.messages.length, 9)
@@ -169,7 +169,7 @@ test('OpenAI wire roundtrip preserves deferred tool loading', async () => {
 
 test('OpenAI wire preserves boundaries between system and user text blocks', async () => {
   const request = await buildWireRequest({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-4-neon',
     messages: [
       {
@@ -222,7 +222,7 @@ test('OpenAI SSE decoder accepts CRLF event separators', async () => {
 test('image blocks become data URLs and survive wire roundtrip', async () => {
   const ctx = { attachments: { readImage: async () => ({ mediaType: 'image/png', data: Buffer.from('image') }) } }
   const options = {
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     messages: [{
       role: 'user',
@@ -269,7 +269,7 @@ test('wire mode sends standard OpenAI wire through host fetch, applies middlewar
   t.after(() => adapter.dispose())
   const chunks = []
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-wire-e2e',
     messages: [
@@ -323,7 +323,7 @@ test('wire mode honors a middleware that compacts the wire history into a summar
   const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
   t.after(() => adapter.dispose())
   for await (const _chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-compacted-wire',
     messages: [
@@ -374,7 +374,7 @@ test('wire mode serves a middleware compaction summary call without disturbing t
   const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
   t.after(() => adapter.dispose())
   for await (const _chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-wire-summary-sidecall',
     messages: [
@@ -407,14 +407,14 @@ test('wire mode preserves a tool call and its result across the wire role slots'
   t.after(() => adapter.dispose())
   const chunks = []
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-tool-wire',
     messages: [
       user('run a command'),
       {
         role: 'assistant',
-        source: { kind: 'model', provider: 'antigravity-agent' },
+        source: { kind: 'model', provider: 'antigravity-native' },
         content: [{ type: 'tool-call', id: 'call_9', name: 'bash', arguments: '{"command":"echo hi"}' }],
       },
       { role: 'tool', toolCallId: 'call_9', content: text('hi\n') },
@@ -473,11 +473,11 @@ test('wire mode survives a bili-style middleware that merges roles and strips he
     user('first'),
   ]
   let firstReply = ''
-  for await (const chunk of adapter.stream({ provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-stripped', messages, tools })) {
+  for await (const chunk of adapter.stream({ provider: 'antigravity-native', model: 'gemini-test', sessionId: 'session-stripped', messages, tools })) {
     if (chunk.type === 'text-delta') firstReply += chunk.text
   }
   for await (const _chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-stripped',
     messages: [...messages, assistant(firstReply), user('second')],
@@ -519,12 +519,12 @@ test('wire mode keeps a trailing middleware nudge out of warm-session tracking',
   ]
   let reply = ''
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge', messages,
+    provider: 'antigravity-native', model: 'gemini-test', sessionId: 'session-nudge', messages,
   })) {
     if (chunk.type === 'text-delta') reply += chunk.text
   }
   for await (const _chunk of adapter.stream({
-    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge',
+    provider: 'antigravity-native', model: 'gemini-test', sessionId: 'session-nudge',
     messages: [...messages, assistant(reply), user('second question', { kind: 'user' })],
   })) {
     // consume
@@ -561,12 +561,12 @@ test('wire mode keeps a separate trailing middleware user message out of warm-se
   ]
   let reply = ''
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge-2', messages,
+    provider: 'antigravity-native', model: 'gemini-test', sessionId: 'session-nudge-2', messages,
   })) {
     if (chunk.type === 'text-delta') reply += chunk.text
   }
   for await (const _chunk of adapter.stream({
-    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge-2',
+    provider: 'antigravity-native', model: 'gemini-test', sessionId: 'session-nudge-2',
     messages: [...messages, assistant(reply), user('second question', { kind: 'user' })],
   })) {
     // consume
@@ -589,7 +589,7 @@ test('wire mode completes a full fake-agy tool round and parks/resumes inside th
   const tools = [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }]
   const first = []
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-tool-loop',
     messages: [user('run ls')],
@@ -602,14 +602,14 @@ test('wire mode completes a full fake-agy tool round and parks/resumes inside th
 
   const second = []
   for await (const chunk of adapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-tool-loop',
     messages: [
       user('run ls'),
       {
         role: 'assistant',
-        source: { kind: 'model', provider: 'antigravity-agent' },
+        source: { kind: 'model', provider: 'antigravity-native' },
         content: [callChunk.block],
       },
       { role: 'tool', toolCallId: callChunk.block.id, content: text('ls output') },
@@ -628,7 +628,7 @@ test('disposing wire mode during an active stream lets it finish and allows a re
   const oldAdapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
   const iterator = oldAdapter
     .stream({
-      provider: 'antigravity-agent',
+      provider: 'antigravity-native',
       model: 'gemini-test',
       sessionId: 'session-hmr-old',
       messages: [user('old session')],
@@ -648,7 +648,7 @@ test('disposing wire mode during an active stream lets it finish and allows a re
   t.after(() => newAdapter.dispose())
   const newChunks = []
   for await (const chunk of newAdapter.stream({
-    provider: 'antigravity-agent',
+    provider: 'antigravity-native',
     model: 'gemini-test',
     sessionId: 'session-hmr-new',
     messages: [user('new session')],

@@ -1,22 +1,22 @@
 /**
- * Antigravity Agent provider for DeepSeek Harness.
+ * Antigravity Native provider for DeepSeek Harness.
  *
- * Registers one LLM route, `antigravity-agent`, served by the user's own
+ * Registers one LLM route, `antigravity-native`, served by the user's own
  * Google Antigravity CLI (`agy`) in headless mode. The design
  * follows dsh-claude-agent: authentication and the model request stay inside
  * agy, while the harness keeps its own tools, history, compaction and UI.
  *
- * @module dsh-antigravity-agent
+ * @module dsh-antigravity-native
  */
 
 import { AntigravityAdapter, PROVIDER } from './lib/adapter.js'
 
-export const name = 'antigravity-agent'
+export const name = 'antigravity-native'
 export const inject = ['llm']
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx - owning plugin context.
- * @param {object} [config] - the `antigravity-agent` row's config.
+ * @param {object} [config] - the `antigravity-native` row's config.
  */
 export function apply(ctx, config = {}) {
   const adapter = new AntigravityAdapter({ config, ctx, log: ctx.logger, wire: true })
@@ -30,7 +30,7 @@ export function apply(ctx, config = {}) {
       registration()
       return adapter.dispose()
     }
-  }, 'antigravity-agent: provider')
+  }, 'antigravity-native: provider')
 }
 
 export default apply

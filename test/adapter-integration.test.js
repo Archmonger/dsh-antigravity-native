@@ -55,7 +55,7 @@ const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text) => ({
   role: 'assistant',
   content: [{ type: 'text', text }],
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
 })
 const assistantToolCall = (id, name, args, beforeCall) => ({
   role: 'assistant',
@@ -63,7 +63,7 @@ const assistantToolCall = (id, name, args, beforeCall) => ({
     ...(beforeCall === undefined ? [] : [{ type: 'text', text: beforeCall }]),
     { type: 'tool-call', id, name, arguments: JSON.stringify(args) },
   ],
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
 })
 const toolResult = (callId, text) => ({ role: 'tool', toolCallId: callId, content: [{ type: 'text', text }] })
 const contextMessage = (kind, text) => ({
@@ -530,7 +530,7 @@ test('a workspace root overlapping the schema cache warns and keeps ACP schema r
     messages: [user('hi')],
   })
   const schemaDir = join(dir, 'gemini-home', 'antigravity-cli', 'mcp')
-  const settings = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-agent', 'settings.json')
+  const settings = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-native', 'settings.json')
   const doc = JSON.parse(readFileSync(settings, 'utf8'))
   assert.ok(doc.permissions.allow.includes(`read_file(${schemaDir})`))
   assert.equal(doc.permissions.deny.includes(`read_file(${dir})`), false, 'the overlapping root deny is skipped')
@@ -571,7 +571,7 @@ test('the acp transport writes the permissions file into a dedicated cli dir', a
     model: 'gemini-4-neon',
     messages: [user('hi')],
   })
-  const settingsPath = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-agent', 'settings.json')
+  const settingsPath = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-native', 'settings.json')
   const doc = JSON.parse(readFileSync(settingsPath, 'utf8'))
   const schemaDir = join(dir, 'gemini-home', 'antigravity-cli', 'mcp')
   assert.equal(doc.agentMode, '')
@@ -590,7 +590,7 @@ test('the acp transport writes the permissions file into a dedicated cli dir', a
   const launch = acpStartups()[0]
   assert.equal(launch.method, 'argv', 'the fake records its launch argv first')
   assert.ok(launch.argv.includes('--cli_dir_name'), 'the launch names the cli dir holding the settings file')
-  assert.equal(launch.argv[launch.argv.indexOf('--cli_dir_name') + 1], 'dsh-antigravity-agent')
+  assert.equal(launch.argv[launch.argv.indexOf('--cli_dir_name') + 1], 'dsh-antigravity-native')
 })
 
 test('the runtime-context workspace becomes the launch cwd and the denied workspace read root', async (t) => {
@@ -605,7 +605,7 @@ test('the runtime-context workspace becomes the launch cwd and the denied worksp
   })
   const launch = acpStartups().find((call) => call.method === 'session/new')
   assert.equal(launch.cwd, resolve(workspace), 'agy starts in the harness workspace')
-  const settings = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-agent', 'settings.json')
+  const settings = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-native', 'settings.json')
   const doc = JSON.parse(readFileSync(settings, 'utf8'))
   assert.ok(
     doc.permissions.deny.includes(`read_file(${resolve(workspace)})`),
@@ -1171,7 +1171,7 @@ test('the acp transport resumes a recorded conversation after a restart', async 
 test('ephemeral acp calls still write the permissions settings file', async (t) => {
   const { config, dir, acpStartups } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
   const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
-  const settingsPath = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-agent', 'settings.json')
+  const settingsPath = join(dir, 'gemini-home', 'antigravity-cli', 'dsh-antigravity-native', 'settings.json')
   assert.equal(existsSync(settingsPath), false)
   const chunks = await collect(adapter, {
     sessionId: 'acp-ephemeral',
@@ -1205,7 +1205,7 @@ test('the acp settings path honors flag aliases and an absolute app-data dir', a
     model: 'gemini-4-neon',
     messages: [user('hi')],
   })
-  const settings = join(appData, 'dsh-antigravity-agent', 'settings.json')
+  const settings = join(appData, 'dsh-antigravity-native', 'settings.json')
   assert.equal(existsSync(settings), true)
   const doc = JSON.parse(readFileSync(settings, 'utf8'))
   assert.equal(doc.agentMode, '')
@@ -1292,7 +1292,7 @@ test('a failed launch cleans up its listening socket', async (t) => {
       tools: TOOLS,
     }),
   )
-  const stateDir = join(process.env.DSH_HOME, 'state', 'antigravity-agent')
+  const stateDir = join(process.env.DSH_HOME, 'state', 'antigravity-native')
   if (existsSync(stateDir)) {
     assert.deepEqual(readdirSync(stateDir).filter((name) => name.endsWith('.sock')), [])
   }

@@ -30,7 +30,7 @@
   config directory, and agy's log/conversation/settings directories), because
   agy's deny rules take precedence over its allow rules.
 - **Creates a per-session Unix socket** under `<DSH_HOME>/state/
-  antigravity-agent/` while an agy process is alive, with owner-only mode
+  antigravity-native/` while an agy process is alive, with owner-only mode
   `0600`. The first socket line must be `AUTH <per-session token>` or the
   connection is dropped before any MCP traffic; the token is random per
   session and is never persisted. Session records (conversation id + message
@@ -73,5 +73,5 @@
 ## Reporting
 
 Please report security issues privately through [GitHub Security
-Advisories](https://github.com/Archmonger/dsh-antigravity-agent/security/advisories/new).
+Advisories](https://github.com/Archmonger/dsh-antigravity-native/security/advisories/new).
 Do not open a public issue for a vulnerability.

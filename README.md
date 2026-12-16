@@ -1,8 +1,8 @@
-# Antigravity Agent for DeepSeek Harness
+# Antigravity Native for DeepSeek Harness
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An `antigravity-agent` model provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+An `antigravity-native` model provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 that runs the user's installed **Google Antigravity CLI** (`agy`) through its
 headless ACP or stream-json mode. Antigravity keeps its own authentication,
 its own agent brain and its own request; the plugin adds the harness's UI,
@@ -105,11 +105,11 @@ against live CLI builds, are documented in
 ## Install
 
 From the plugin manager inside DSH: install bundle → specify this repo
-(`github:Archmonger/dsh-antigravity-agent` or a local clone path). Or from the
+(`github:Archmonger/dsh-antigravity-native` or a local clone path). Or from the
 CLI, replacing `desktop` with your profile:
 
 ```sh
-dsh plugin --profile desktop add github:Archmonger/dsh-antigravity-agent
+dsh plugin --profile desktop add github:Archmonger/dsh-antigravity-native
 ```
 
 Restart the harness after installing or updating a plugin.
@@ -117,14 +117,14 @@ Restart the harness after installing or updating a plugin.
 For local development, clone and link the checkout:
 
 ```sh
-git clone https://github.com/Archmonger/dsh-antigravity-agent.git
-cd dsh-antigravity-agent
+git clone https://github.com/Archmonger/dsh-antigravity-native.git
+cd dsh-antigravity-native
 npm install
-dsh plugin add link:/path/to/dsh-antigravity-agent
+dsh plugin add link:/path/to/dsh-antigravity-native
 ```
 
-Then pick an `antigravity-agent` model per agent, or set
-`agent-default-model` to `{ provider: antigravity-agent, model: <id> }`.
+Then pick an `antigravity-native` model per agent, or set
+`agent-default-model` to `{ provider: antigravity-native, model: <id> }`.
 
 ## Configuration
 
@@ -136,7 +136,7 @@ Then pick an `antigravity-agent` model per agent, or set
 | `keepAuthEnv` | `false` | Inherit ambient `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `DSH_AGY_LOCAL_KEY` variables into agy. Off by default so a stray shell key cannot override the account you signed in with. |
 | `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
 | `settings` | permission baseline | Merged over the plugin's permissions document. |
-| `cliDirName` | `dsh-antigravity-agent` | The agy cli subdirectory holding the plugin's permissions file. |
+| `cliDirName` | `dsh-antigravity-native` | The agy cli subdirectory holding the plugin's permissions file. |
 | `extraArgs` | `[]` | Extra argv appended to every launch. |
 | `cwd` | the harness workspace | Working directory for agy. By default the plugin reads DSH's runtime-context `Current working directory` snapshot (falling back to the plugin process cwd); set this to override it. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
@@ -312,7 +312,7 @@ Trajectory step encoding adapted from **dsh-agy-native** contributors
 
 See [SECURITY.md](SECURITY.md) for what the plugin touches and what it never
 does. Report vulnerabilities privately through
-[GitHub security advisories](https://github.com/Archmonger/dsh-antigravity-agent/security/advisories/new).
+[GitHub security advisories](https://github.com/Archmonger/dsh-antigravity-native/security/advisories/new).
 
 ## License
 

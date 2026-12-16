@@ -18,12 +18,12 @@ const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistantToolCall = (id, name, args) => ({
   role: 'assistant',
   content: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }],
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
 })
 const assistant = (text) => ({
   role: 'assistant',
   content: [{ type: 'text', text }],
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
 })
 const toolResult = (callId, text) => ({ role: 'tool', toolCallId: callId, content: [{ type: 'text', text }] })
 const hidden = (kind, text, form = 'notice') => ({

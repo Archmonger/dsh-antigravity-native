@@ -21,7 +21,7 @@
  * `FAKE_AGY_TOOL` (default `bash`); arguments travel as JSON in
  * `FAKE_AGY_TOOL_ARGS`. Launch flags are recorded to `FAKE_AGY_ARGS_OUT`.
  *
- * @module dsh-antigravity-agent/scripts/fake-agy
+ * @module dsh-antigravity-native/scripts/fake-agy
  */
 
 import { connect } from 'node:net'

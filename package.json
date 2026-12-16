@@ -1,7 +1,7 @@
 {
-  "name": "dsh-antigravity-agent",
+  "name": "dsh-antigravity-native",
   "version": "0.1.0",
-  "description": "Antigravity Agent provider for DeepSeek Harness, wrapping the Google Antigravity CLI (agy) headless ACP and stream-json protocols with a generic OpenAI wire bridge for host middleware. The CLI stays the agent brain; the harness owns tools, history, compaction and UI, and DSH tools reach agy through a per-session MCP bridge.",
+  "description": "Antigravity Native provider for DeepSeek Harness, wrapping the Google Antigravity CLI (agy) headless ACP and stream-json protocols with a generic OpenAI wire bridge for host middleware. The CLI stays the agent brain; the harness owns tools, history, compaction and UI, and DSH tools reach agy through a per-session MCP bridge.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -17,13 +17,13 @@
   },
   "license": "MIT",
   "author": "Mark Bakhit (https://github.com/Archmonger)",
-  "homepage": "https://github.com/Archmonger/dsh-antigravity-agent#readme",
+  "homepage": "https://github.com/Archmonger/dsh-antigravity-native#readme",
   "bugs": {
-    "url": "https://github.com/Archmonger/dsh-antigravity-agent/issues"
+    "url": "https://github.com/Archmonger/dsh-antigravity-native/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Archmonger/dsh-antigravity-agent.git"
+    "url": "git+https://github.com/Archmonger/dsh-antigravity-native.git"
   },
   "keywords": [
     "dsh",

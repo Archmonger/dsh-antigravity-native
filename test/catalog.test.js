@@ -3,7 +3,7 @@
  * `agy models` CLI discovery, junk-line skipping, probe-failure resilience and
  * the cross-restart cache.
  *
- * @module dsh-antigravity-agent/test/catalog
+ * @module dsh-antigravity-native/test/catalog
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -29,7 +29,7 @@ function sandbox(t) {
   return dir
 }
 
-const cachePath = (dir) => join(dir, 'state', 'antigravity-agent', 'models.json')
+const cachePath = (dir) => join(dir, 'state', 'antigravity-native', 'models.json')
 
 test('the fallback keeps the provider selectable with one auto entry', (t) => {
   const dir = sandbox(t)
@@ -154,7 +154,7 @@ test('model families start with their real context windows, not a 200k placehold
 
 test('legacy cached 200k placeholders are rewritten to family defaults on load', (t) => {
   const dir = sandbox(t)
-  const cacheDir = join(dir, 'state', 'antigravity-agent')
+  const cacheDir = join(dir, 'state', 'antigravity-native')
   mkdirSync(cacheDir, { recursive: true })
   writeFileSync(
     cachePath(dir),

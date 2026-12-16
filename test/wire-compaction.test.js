@@ -17,7 +17,7 @@ const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text) => ({
   role: 'assistant',
   content: [{ type: 'text', text }],
-  source: { kind: 'model', provider: 'antigravity-agent' },
+  source: { kind: 'model', provider: 'antigravity-native' },
 })
 
 test('DSH compaction rewrite reaches the agent as checkpoint + new input, not the old span', async (t) => {

@@ -98,7 +98,7 @@ test('RecordStore merges with a sibling instance instead of clobbering', () => {
 test('RecordStore ignores malformed and stale records', () => {
   const store = new RecordStore()
   store.close()
-  writeFileSync(join(HOME, 'state', 'antigravity-agent', 'sessions.json'), JSON.stringify({
+  writeFileSync(join(HOME, 'state', 'antigravity-native', 'sessions.json'), JSON.stringify({
     version: 1,
     sessions: {
       good: { conversationId: 'c', seen: [{ role: 'user', hash: 'h' }], at: Date.now() },
@@ -118,5 +118,5 @@ test('model cache round-trips and expires', (t) => {
   saveCachedModels(models)
   assert.deepEqual(loadCachedModels(), models)
   assert.equal(loadCachedModels(-1), undefined, 'a negative max age expires everything')
-  t.after(() => rmSync(join(HOME, 'state', 'antigravity-agent'), { recursive: true, force: true }))
+  t.after(() => rmSync(join(HOME, 'state', 'antigravity-native'), { recursive: true, force: true }))
 })

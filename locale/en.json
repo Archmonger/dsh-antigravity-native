@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Antigravity Agent",
+    "title": "Antigravity Native",
     "description": "Runs your own Google Antigravity CLI (agy) login as a model provider through agy's headless ACP or stream-json mode, with a generic OpenAI wire bridge for host middleware."
   }
 }

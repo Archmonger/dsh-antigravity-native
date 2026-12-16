@@ -26,7 +26,7 @@
  * JSON in `FAKE_ACP_TOOL_ARGS`. Protocol calls are recorded to
  * `FAKE_ACP_STARTUPS`, one JSON object per line.
  *
- * @module dsh-antigravity-agent/scripts/fake-agy-acp
+ * @module dsh-antigravity-native/scripts/fake-agy-acp
  */
 
 import { connect } from 'node:net'
