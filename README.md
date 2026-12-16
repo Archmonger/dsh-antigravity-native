@@ -53,9 +53,12 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
   `--conversation`); a stale or failed resume falls back to replaying the
   whole history in a fresh conversation. A changed system prompt always
   forces a fresh replay. When a fresh replay (or a single oversized current
-  request) is larger than agy's per-user-step ceiling, it is sent as small
-  acknowledged context parts followed by the real request as the final
-  prompt, so the history and the current request are not tail-truncated.
+  request) is larger than agy's per-user-step ceiling, ACP seeds agy's
+  conversation trajectory database directly and resumes it, so the full
+  history arrives without model acknowledgement calls. If that database is
+  unavailable (or on stream-json), the fallback sends small acknowledged
+  context parts followed by the real request as the final prompt, so the
+  history and the current request are not tail-truncated.
 
 The `agy` protocol details this port relies on, including what was verified
 against live CLI builds, are documented in
@@ -81,11 +84,13 @@ against live CLI builds, are documented in
   reduced to the current call, so the harness meter tracks the real context
   size instead of sums or stale deltas.
 - **Large replays are not truncated**: agy caps one user input step at
-  131,072 tokens and silently drops the tail, which loses both history and the
-  trailing current request. A fresh replay or oversized user request is split
-  into ≤110,000-byte parts sent as acknowledged context turns; the actual
-  request is always the final prompt. This costs one extra model call per
-  replay part when entering a fresh conversation; resumed turns are not split.
+  192,000 UTF-8 bytes (approximately 131,072 tokens) and silently drops the
+  tail, which loses both history and the trailing current request. On ACP a
+  large fresh context is seeded into agy's SQLite trajectory in ≤160,000-byte
+  alternating user/planner steps and resumed, avoiding extra model calls.
+  Where trajectory seeding is unavailable, or when the current request itself
+  is oversized, ≤110,000-byte parts are sent as acknowledged context turns;
+  the actual request is always the final prompt.
 - **No credential handling**: authentication stays entirely inside agy.
 
 ## Requirements
@@ -283,7 +288,8 @@ speak both wire protocols (`scripts/fake-agy.mjs`, `scripts/fake-agy-acp.mjs`),
 including the park/resume loop (and later turns after it), ACP and stream-json
 resume, stale-resume fallback, history edits, system-prompt replays, the
 permission gate, MCP config install/restore, and chunked replay of large
-histories/requests. Wire-mode tests cover OpenAI Chat Completions round trips,
+histories/requests, plus trajectory hydration for large sessions and side
+calls. Wire-mode tests cover OpenAI Chat Completions round trips,
 tools and tool calls, images, host middleware request/response rewrites,
 compression middleware, and middleware that merges roles or strips headers and
 top-level fields.
@@ -295,6 +301,8 @@ Design and architecture ported from **dsh-claude-agent** by **clioo**
 Claude Agent SDK to the Google Antigravity CLI (`agy`) ACP and stream-json
 protocols; the `agy`-specific adapter, MCP bridge and protocol parser are new
 work (Copyright (c) 2026 Mark Bakhit, MIT).
+Trajectory step encoding adapted from **dsh-agy-native** contributors
+(Copyright (c) 2026 dsh-agy-native contributors, MIT).
 
 ## Security
 

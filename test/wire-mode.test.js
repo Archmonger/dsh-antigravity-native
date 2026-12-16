@@ -167,6 +167,34 @@ test('OpenAI wire roundtrip preserves deferred tool loading', async () => {
   assert.equal(options.tools[0].deferLoading, true)
 })
 
+test('OpenAI wire preserves boundaries between system and user text blocks', async () => {
+  const request = await buildWireRequest({
+    provider: 'antigravity-agent',
+    model: 'gemini-4-neon',
+    messages: [
+      {
+        role: 'system',
+        content: [
+          { type: 'text', text: 'You are an AI agent powered by DeepSeek Harness.' },
+          { type: 'text', text: '## Task planning with Timeline\n\nUse timeline_pull.' },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'first paragraph' },
+          { type: 'text', text: 'second paragraph' },
+        ],
+      },
+    ],
+  })
+  assert.match(request.body.messages[0].content, /Harness\.\n\n## Task planning with Timeline/)
+  assert.equal(request.body.messages[1].content, 'first paragraph\n\nsecond paragraph')
+  const restored = wireToDshOptions(request.body)
+  assert.match(restored.messages[0].content[0].text, /## Task planning with Timeline/)
+  assert.equal(restored.messages[1].content[0].text, 'first paragraph\n\nsecond paragraph')
+})
+
 test('OpenAI SSE decoder accepts CRLF event separators', async () => {
   const encoder = new TextEncoder()
   const events = [

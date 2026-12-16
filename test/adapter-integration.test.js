@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import { AntigravityAdapter, denyOutside } from '../lib/adapter.js'
 
 const FAKE_AGY = fileURLToPath(new URL('../scripts/fake-agy.mjs', import.meta.url))
@@ -1423,4 +1424,86 @@ test('an oversized current request is split across acknowledged parts before the
   assert.match(blocksText(prompts[1]), /<user-message-part part="1\/2">/)
   assert.match(blocksText(prompts[2]), /<user-message-part-note>/)
   assert.ok(blocksText(prompts[2]).includes('zzzz'))
+})
+
+test('a large fresh context is hydrated into the agy trajectory instead of ACK replay', async (t) => {
+  const { dir, config, acpStartups, acpPrompts } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const conversations = join(dir, 'gemini-home', 'antigravity-cli', 'conversations')
+  mkdirSync(conversations, { recursive: true })
+  const dbPath = join(conversations, 'fake-acp-1.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(`
+    CREATE TABLE trajectory_meta (trajectory_id TEXT);
+    CREATE TABLE steps (
+      idx INTEGER, step_type INTEGER, status INTEGER, has_subtrajectory INTEGER,
+      metadata BLOB, step_payload BLOB, step_format INTEGER
+    );
+  `)
+  db.prepare('INSERT INTO trajectory_meta (trajectory_id) VALUES (?)').run('test-trajectory')
+  db.close()
+
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const oldTurn = `OLD-CONTEXT ${'x'.repeat(150_000)} OLD-END`
+  const chunks = await collect(adapter, {
+    sessionId: 'acp-hydrated-context',
+    model: 'gemini-4-neon',
+    messages: [user(oldTurn), assistant('old reply'), user('fresh request')],
+    tools: TOOLS,
+  })
+  assert.deepEqual(finishOf(chunks), { kind: 'stop' })
+  const methods = acpStartups().map((entry) => entry.method)
+  assert.equal(methods.filter((method) => method === 'session/new').length, 1)
+  assert.equal(methods.filter((method) => method === 'session/resume').length, 1)
+  const prompts = acpPrompts().map((entry) => blocksText(entry.prompt))
+  assert.equal(prompts.length, 1, 'no ACK replay prompts were sent')
+  assert.equal(prompts[0], 'fresh request')
+  const check = new DatabaseSync(dbPath)
+  try {
+    const rows = check.prepare('SELECT step_type, step_payload FROM steps ORDER BY idx').all()
+    assert.ok(rows.length >= 2)
+    assert.equal(rows[0].step_type, 14)
+    assert.ok(rows.some((row) => Buffer.from(row.step_payload).includes('OLD-CONTEXT')))
+  } finally {
+    check.close()
+  }
+})
+
+test('a large ephemeral side call hydrates instead of ACK replay', async (t) => {
+  const { dir, config, acpStartups, acpPrompts } = sandbox(t, { FAKE_ACP_SCENARIO: 'thought' })
+  const conversations = join(dir, 'gemini-home', 'antigravity-cli', 'conversations')
+  mkdirSync(conversations, { recursive: true })
+  const dbPath = join(conversations, 'fake-acp-1.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(`
+    CREATE TABLE trajectory_meta (trajectory_id TEXT);
+    CREATE TABLE steps (
+      idx INTEGER, step_type INTEGER, status INTEGER, has_subtrajectory INTEGER,
+      metadata BLOB, step_payload BLOB, step_format INTEGER
+    );
+  `)
+  db.prepare('INSERT INTO trajectory_meta (trajectory_id) VALUES (?)').run('test-trajectory')
+  db.close()
+
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const history = `TIMELINE-HISTORY ${'y'.repeat(150_000)} END`
+  const chunks = await collect(adapter, {
+    sessionId: 'timeline-session',
+    purpose: 'timeline-report',
+    model: 'gemini-4-neon',
+    messages: [user(history), assistant('prior answer'), user('summarize the timeline')],
+    tools: [],
+  })
+  assert.deepEqual(finishOf(chunks), { kind: 'stop' })
+  const methods = acpStartups().map((entry) => entry.method)
+  assert.equal(methods.filter((method) => method === 'session/new').length, 1)
+  assert.equal(methods.filter((method) => method === 'session/resume').length, 1)
+  const prompts = acpPrompts().map((entry) => blocksText(entry.prompt))
+  assert.equal(prompts.length, 1, 'the side call sent no ACK replay prompts')
+  assert.equal(prompts[0], 'summarize the timeline')
+  const check = new DatabaseSync(dbPath)
+  try {
+    assert.equal(check.prepare('SELECT count(*) AS count FROM steps').get().count, 2)
+  } finally {
+    check.close()
+  }
 })
