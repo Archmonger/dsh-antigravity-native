@@ -621,3 +621,54 @@ test('wire mode completes a full fake-agy tool round and parks/resumes inside th
   assert.ok(second.some((chunk) => chunk.type === 'finish'))
   assert.ok(prompts().length >= 2)
 })
+
+test('disposing wire mode during an active stream lets it finish and allows a reloaded adapter', async (t) => {
+  const { config } = sandbox(t)
+  process.env.FAKE_AGY_TICK_MS = '80'
+  const oldAdapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  const iterator = oldAdapter
+    .stream({
+      provider: 'antigravity-agent',
+      model: 'gemini-test',
+      sessionId: 'session-hmr-old',
+      messages: [user('old session')],
+    })
+    [Symbol.asyncIterator]()
+  const first = await iterator.next()
+  assert.equal(first.done, false)
+
+  // Simulate an HMR profile reconcile disposing the old plugin while its
+  // turn is still streaming. The active SSE request must not be serviced
+  // with a hard socket close.
+  await oldAdapter.dispose()
+
+  // A replacement adapter (new plugin fiber) can serve another session while
+  // the old stream is still in flight.
+  const newAdapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => newAdapter.dispose())
+  const newChunks = []
+  for await (const chunk of newAdapter.stream({
+    provider: 'antigravity-agent',
+    model: 'gemini-test',
+    sessionId: 'session-hmr-new',
+    messages: [user('new session')],
+  })) {
+    newChunks.push(chunk)
+  }
+  assert.ok(newChunks.some((chunk) => chunk.type === 'text-delta'))
+  assert.ok(newChunks.some((chunk) => chunk.type === 'finish'))
+
+  const oldChunks = [first.value]
+  for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) {
+    oldChunks.push(next.value)
+  }
+  assert.ok(oldChunks.some((chunk) => chunk.type === 'text-delta'))
+  assert.ok(oldChunks.some((chunk) => chunk.type === 'finish'))
+
+  // Deferred cleanup closes the old listener and stops the old core only
+  // after the old stream has fully completed.
+  for (let attempt = 0; attempt < 100 && oldAdapter.wireServer.origin !== undefined; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.equal(oldAdapter.wireServer.origin, undefined)
+})
