@@ -493,6 +493,93 @@ test('wire mode survives a bili-style middleware that merges roles and strips he
   assert.match(prompt, /second/)
 })
 
+test('wire mode keeps a trailing middleware nudge out of warm-session tracking', async (t) => {
+  const { config, prompts, startups } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    requests++
+    if (requests === 1) {
+      // Generic middleware behavior: append a nudge to the trailing user
+      // message after the DSH surface has already been serialized.
+      const last = body.messages[body.messages.length - 1]
+      last.content = `${last.content}\n\n[MIDDLEWARE-NUDGE] compress via summary`
+    }
+    return originalFetch(url, { ...init, body: JSON.stringify(body) })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const messages = [
+    { role: 'system', content: text('system prompt') },
+    user('first question', { kind: 'user' }),
+  ]
+  let reply = ''
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge', messages,
+  })) {
+    if (chunk.type === 'text-delta') reply += chunk.text
+  }
+  for await (const _chunk of adapter.stream({
+    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge',
+    messages: [...messages, assistant(reply), user('second question', { kind: 'user' })],
+  })) {
+    // consume
+  }
+  assert.equal(startups().length, 1, `startups=${JSON.stringify(startups())} prompts=${JSON.stringify(prompts())}`)
+  const entries = prompts()
+  assert.equal(entries.length, 2)
+  assert.match(entries[0].prompt, /first question/)
+  assert.match(entries[0].prompt, /MIDDLEWARE-NUDGE/)
+  assert.match(entries[1].prompt, /second question/)
+  assert.doesNotMatch(entries[1].prompt, /MIDDLEWARE-NUDGE/)
+})
+
+test('wire mode keeps a separate trailing middleware user message out of warm-session tracking', async (t) => {
+  const { config, prompts, startups } = sandbox(t)
+  const originalFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/v1/chat/completions')) return originalFetch(url, init)
+    const body = JSON.parse(init.body)
+    requests++
+    if (requests === 1) {
+      body.messages.push({ role: 'user', content: '[MIDDLEWARE-NUDGE-2] compress via summary' })
+    }
+    return originalFetch(url, { ...init, body: JSON.stringify(body) })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  t.after(() => adapter.dispose())
+  const messages = [
+    { role: 'system', content: text('system prompt') },
+    user('first question', { kind: 'user' }),
+  ]
+  let reply = ''
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge-2', messages,
+  })) {
+    if (chunk.type === 'text-delta') reply += chunk.text
+  }
+  for await (const _chunk of adapter.stream({
+    provider: 'antigravity-agent', model: 'gemini-test', sessionId: 'session-nudge-2',
+    messages: [...messages, assistant(reply), user('second question', { kind: 'user' })],
+  })) {
+    // consume
+  }
+  assert.equal(startups().length, 1, `startups=${JSON.stringify(startups())} prompts=${JSON.stringify(prompts())}`)
+  const entries = prompts()
+  assert.equal(entries.length, 2)
+  assert.match(entries[0].prompt, /first question/)
+  assert.match(entries[0].prompt, /MIDDLEWARE-NUDGE-2/)
+  assert.match(entries[1].prompt, /second question/)
+  assert.doesNotMatch(entries[1].prompt, /MIDDLEWARE-NUDGE-2/)
+})
+
 test('wire mode completes a full fake-agy tool round and parks/resumes inside the core', async (t) => {
   const { config, prompts } = sandbox(t)
   process.env.FAKE_AGY_SCENARIO = 'tool'

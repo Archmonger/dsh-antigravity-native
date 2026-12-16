@@ -268,7 +268,11 @@ resumes the recorded agy conversation so the MCP catalog is registered fresh.
 The same isolation applies behind the OpenAI wire: middleware-rewritten
 history is fed to the core as the current request, and wire-mode fingerprints
 ignore representational message tags added by middleware while still passing
-them through to the model.
+them through to the model. Trailing middleware-injected user messages and
+content appended after a DSH message's source marker (for example a periodic
+compaction nudge) are forwarded to agy, but are excluded from the durable
+session record so they stay in the warm agy chat history without forcing a
+replay on the next DSH turn.
 Trailing harness-injected user-role context (runtime context, skill catalogs,
 notices, reminders) is kept in the history side rather than mistaken for the
 human's current request; developer tool-registry additions/removals are
