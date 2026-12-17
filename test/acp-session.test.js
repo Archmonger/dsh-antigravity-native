@@ -358,7 +358,7 @@ test('an in-band API error aborts the prompt and cancels agy', async (t) => {
     content: { type: 'text', text: '⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): quota exhausted' },
     messageId: 'err',
   })
-  await assert.rejects(draining, (error) => error.code === 'RATE_LIMIT')
+  await assert.rejects(draining, (error) => error.code === 'QUOTA')
   const messages = written.flatMap((chunk) =>
     chunk
       .split('\n')
@@ -390,6 +390,58 @@ test('the transient stream-interrupted notice is not delivered as text', async (
   await draining
   const text = collected.filter((event) => event.type === 'message_delta').map((event) => event.text).join('')
   assert.equal(text, 'real answer')
+  await session.stop()
+})
+
+test('a standalone quota warning surfaces as QUOTA across split chunks', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const events = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) events.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  feedUpdate(stdout, 'agent_message_chunk', {
+    content: { type: 'text', text: '\n⚠ Individual quota ' },
+    messageId: 'quota',
+  })
+  feedUpdate(stdout, 'agent_message_chunk', {
+    content: { type: 'text', text: 'reached. Please upgrade your subscription to increase your limits.\n' },
+    messageId: 'quota',
+  })
+  stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 } } })}\n`,
+  )
+  await assert.rejects(draining, (error) => error.code === 'QUOTA')
+  assert.equal(
+    events.some((event) => event.type === 'message_delta' && String(event.text).includes('quota')),
+    false,
+    'the warning must not be shown as model text',
+  )
+  assert.equal(session.ended, false, 'the ACP process remains usable after a failed turn')
+  await session.stop()
+})
+
+test('a model reply with the emoji warning form remains ordinary chat', async (t) => {
+  const { session, stdout, written } = await openSession(t)
+  const collected = []
+  const draining = (async () => {
+    for await (const event of session.read(undefined, undefined, TOOLS)) collected.push(event)
+  })()
+  session.begin([{ type: 'text', text: 'go' }])
+  await until(() => requestsOf(written).some((request) => request.method === 'session/prompt'))
+  feedUpdate(stdout, 'agent_message_chunk', {
+    content: { type: 'text', text: '⚠️ This is part of the model reply.' },
+    messageId: 'answer',
+  })
+  const promptId = requestsOf(written).find((request) => request.method === 'session/prompt').id
+  stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } })}\n`,
+  )
+  await draining
+  const text = collected.filter((event) => event.type === 'message_delta').map((event) => event.text).join('')
+  assert.equal(text, '⚠️ This is part of the model reply.')
   await session.stop()
 })
 

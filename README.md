@@ -252,11 +252,15 @@ usage reporting.
 
 ### Session safety and compaction
 
-`agy` occasionally reports an upstream failure as an ordinary assistant
-message (`⚠ API error ...`); the ACP transport classifies that line as an
-error, cancels the turn and surfaces the error code instead of treating the
-warning as the model's answer. The transient "stream was interrupted" notice
-is dropped so it cannot pollute the reply.
+`agy` occasionally reports its own runtime failures (quota exhaustion, auth
+expiry, upstream API errors) as ordinary assistant messages beginning with a
+standalone bare `⚠ ` marker. Both transports hold a message that starts with
+that marker until it is complete, then classify it through the harness error
+vocabulary (`QUOTA`, `AUTH`, `RATE_LIMIT`, `MAX_TOKENS`, or `PROVIDER_ERROR`)
+instead of treating it as the model's answer; ACP cancels the turn and keeps
+the process available for a later turn. The transient "stream was
+interrupted" notice is dropped, and model prose that merely contains the
+emoji form `⚠️` remains ordinary chat.
 
 Compaction and other purpose-tagged calls (titles, summaries) always run in
 their own ephemeral process and never enter a warm conversation. A compaction

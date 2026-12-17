@@ -37,6 +37,68 @@ test('text deltas stream as blocks and close on step DONE', () => {
   assert.equal(turn.replyBlocks.length, 1)
 })
 
+test('stream-json standalone agy warnings fail the turn with the classified code', () => {
+  const session = { usageSnapshot: () => ({ inputTokens: 0, outputTokens: 0 }) }
+  const turn = new Turn({
+    tools: TOOLS,
+    pending: new PendingTools(),
+    session,
+    filterNotices: true,
+  })
+  assert.deepEqual(
+    turn.push({
+      type: 'step_update',
+      step_type: 'agent_response',
+      state: 'ACTIVE',
+      text_delta: '\n⚠ Individual ',
+    }),
+    [],
+    'a candidate notice is held until the standalone message is complete',
+  )
+  turn.push({
+    type: 'step_update',
+    step_type: 'agent_response',
+    state: 'ACTIVE',
+    text_delta: 'quota reached. Please upgrade your subscription.',
+  })
+  assert.throws(
+    () => turn.push({ type: 'step_update', step_type: 'agent_response', state: 'DONE' }),
+    (error) => error.code === 'QUOTA',
+  )
+  assert.equal(turn.replyBlocks.length, 0, 'the warning is not recorded as model output')
+})
+
+test('stream-json normal text is released unchanged by the notice filter', () => {
+  const session = { usageSnapshot: () => ({ inputTokens: 0, outputTokens: 0 }) }
+  const turn = new Turn({
+    tools: TOOLS,
+    pending: new PendingTools(),
+    session,
+    filterNotices: true,
+  })
+  const chunks = []
+  chunks.push(
+    ...turn.push({
+      type: 'step_update',
+      step_type: 'agent_response',
+      state: 'ACTIVE',
+      text_delta: 'Hello ',
+    }),
+  )
+  chunks.push(
+    ...turn.push({
+      type: 'step_update',
+      step_type: 'agent_response',
+      state: 'ACTIVE',
+      text_delta: 'world',
+    }),
+  )
+  chunks.push(...turn.push({ type: 'step_update', step_type: 'agent_response', state: 'DONE' }))
+  const deltas = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text)
+  assert.deepEqual(deltas, ['Hello ', 'world'])
+  assert.equal(chunks.at(-1).block.text, 'Hello world')
+})
+
 test('a resent full block is treated as cumulative, not duplicated', () => {
   const { turn } = harness()
   const chunks = []
