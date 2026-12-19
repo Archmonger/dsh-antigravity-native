@@ -8,6 +8,7 @@ import { AntigravityAdapter } from '../lib/adapter.js'
 import { buildWireRequest, openAiResponseChunks, wireToDshOptions } from '../lib/openai-wire.js'
 
 const FAKE_AGY = fileURLToPath(new URL('../scripts/fake-agy.mjs', import.meta.url))
+const FAKE_ACP = fileURLToPath(new URL('../scripts/fake-agy-acp.mjs', import.meta.url))
 
 const ENV_KEYS = [
   'DSH_HOME',
@@ -19,6 +20,10 @@ const ENV_KEYS = [
   'FAKE_AGY_TOOL_RESULTS',
   'FAKE_AGY_STARTUPS',
   'FAKE_AGY_TICK_MS',
+  'FAKE_ACP_STATE',
+  'FAKE_ACP_PROMPTS',
+  'FAKE_ACP_STARTUPS',
+  'FAKE_ACP_TICK_MS',
   'ANTIGRAVITY_GEMINI_DIR',
 ]
 
@@ -38,6 +43,10 @@ function sandbox(t) {
   process.env.FAKE_AGY_PROMPTS = join(dir, 'agy-prompts.ndjson')
   process.env.FAKE_AGY_STARTUPS = join(dir, 'agy-startups.ndjson')
   process.env.FAKE_AGY_TICK_MS = '1'
+  process.env.FAKE_ACP_STATE = join(dir, 'acp-state')
+  process.env.FAKE_ACP_PROMPTS = join(dir, 'acp-prompts.ndjson')
+  process.env.FAKE_ACP_STARTUPS = join(dir, 'acp-startups.ndjson')
+  process.env.FAKE_ACP_TICK_MS = '1'
   process.env.ANTIGRAVITY_GEMINI_DIR = join(dir, 'gemini-home')
   return {
     dir,
@@ -60,6 +69,14 @@ function sandbox(t) {
     startups: () => {
       if (!existsSync(process.env.FAKE_AGY_STARTUPS)) return []
       return readFileSync(process.env.FAKE_AGY_STARTUPS, 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line))
+    },
+    acpPrompts: () => {
+      if (!existsSync(process.env.FAKE_ACP_PROMPTS)) return []
+      return readFileSync(process.env.FAKE_ACP_PROMPTS, 'utf8')
         .trim()
         .split('\n')
         .filter((line) => line.length > 0)
@@ -238,6 +255,66 @@ test('image blocks become data URLs and survive wire roundtrip', async () => {
   assert.equal(restored.messages[0].content[1].type, 'image')
   assert.equal(restored.messages[0].content[1].attachment.mediaType, 'image/png')
   assert.equal(restored.messages[0].content[1].attachment.data, Buffer.from('image').toString('base64'))
+})
+
+test('wire mode forwards an ACP image attachment to agy as an image block', async (t) => {
+  const { config, acpPrompts } = sandbox(t)
+  const bytes = Buffer.from('fake-image-bytes')
+  const adapter = new AntigravityAdapter({
+    config: config({ transport: 'acp', executable: FAKE_ACP }),
+    ctx: {
+      llm: {},
+      get: (name) => name === 'attachments'
+        ? {
+            readImage: async (ref) => {
+              if (String(ref?.attachmentId).startsWith('inline:')) {
+                throw new Error('Attachment object is missing.')
+              }
+              return { ref, data: bytes }
+            },
+          }
+        : undefined,
+    },
+    wire: true,
+  })
+  t.after(() => adapter.dispose())
+
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    provider: 'antigravity-native',
+    model: 'gemini-test',
+    sessionId: 'session-wire-image',
+    messages: [
+      { role: 'system', content: text('system prompt') },
+      {
+        role: 'user',
+        source: { kind: 'user' },
+        content: [
+          { type: 'text', text: 'describe this image' },
+          {
+            type: 'image',
+            attachment: {
+              attachmentId: 'a1',
+              mediaType: 'image/png',
+              name: 'pic.png',
+              bytes: bytes.length,
+              width: 1,
+              height: 1,
+            },
+          },
+        ],
+      },
+    ],
+    tools: [],
+  })) chunks.push(chunk)
+  assert.equal(chunks.find((chunk) => chunk.type === 'finish')?.reason?.kind, 'stop')
+
+  const prompt = acpPrompts().flatMap((entry) => entry.prompt ?? [])
+  const image = prompt.find((part) => part?.type === 'image')
+  assert.ok(image, 'the image reached agy as an ACP image block')
+  assert.equal(image.mimeType, 'image/png')
+  assert.equal(Buffer.from(image.data, 'base64').toString(), 'fake-image-bytes')
+  assert.ok(prompt.some((part) => part?.type === 'text' && /describe this image/.test(part.text)))
 })
 
 test('wire mode sends standard OpenAI wire through host fetch, applies middleware rewrites, and reaches agy', async (t) => {
