@@ -10,5 +10,5 @@
 # behalf.
 - insert:
     - id: antigravity-native
-      name: 'dsh-antigravity-native'
+      name: '@archmonger/dsh-antigravity-native'
       inject: [llm]

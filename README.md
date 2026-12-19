@@ -105,11 +105,12 @@ against live CLI builds, are documented in
 ## Install
 
 From the plugin manager inside DSH: install bundle → specify this repo
-(`github:Archmonger/dsh-antigravity-native` or a local clone path). Or from the
-CLI, replacing `desktop` with your profile:
+(`github:Archmonger/dsh-antigravity-native` or a local clone path). Or install
+the published package from npm with the CLI, replacing `desktop` with your
+profile:
 
 ```sh
-dsh plugin --profile desktop add github:Archmonger/dsh-antigravity-native
+dsh plugin --profile web add @archmonger/dsh-antigravity-native
 ```
 
 Restart the harness after installing or updating a plugin.
