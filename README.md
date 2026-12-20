@@ -15,6 +15,8 @@ tools and history around it.
 > against `agy` 1.5.30/1.5.31. The CLI protocols are undocumented and may change
 > between agy releases.
 
+> This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 ## Design
 
 This is a port of the design shipped by [dsh-claude-agent](https://github.com/clioo/dsh-claude-agent)
