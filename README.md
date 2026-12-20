@@ -110,7 +110,7 @@ the published package from npm with the CLI, replacing `desktop` with your
 profile:
 
 ```sh
-dsh plugin --profile web add @archmonger/dsh-antigravity-native
+dsh plugin --profile web add @archiethemonger/dsh-antigravity-native
 ```
 
 Restart the harness after installing or updating a plugin.
