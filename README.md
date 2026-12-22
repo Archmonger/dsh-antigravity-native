@@ -11,7 +11,7 @@ tools and history around it.
 > Not affiliated with, endorsed by, or sponsored by Google, DeepSeek, or the
 > Antigravity project. "Antigravity" and "Gemini" are used descriptively.
 >
-> **Status:** 0.2.1. The provider has offline integration tests and live checks
+> **Status:** 0.2.2. The provider has offline integration tests and live checks
 > against `agy` 1.5.30/1.5.31. The CLI protocols are undocumented and may change
 > between agy releases.
 
