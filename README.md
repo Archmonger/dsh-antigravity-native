@@ -72,10 +72,16 @@ against live CLI builds, are documented in
   discovered at runtime and cached, plus any ids you pin or extend in config.
 - **Family-default context windows before the first turn**: model families
   advertise defaults (Gemini 1,048,576 tokens, Claude 1,000,000 tokens)
-  instead of a 200k placeholder, capped by default at 800,000 tokens so DSH
-  compacts before agy's internal ~500k checkpoint can stall a turn; set
-  `maxContextWindow: 0` to advertise the raw values. Live `usage_update`
-  sizes refine the defaults as they arrive.
+  instead of a 200k placeholder. Live `usage_update` sizes (agy's raw model
+  window) replace the defaults as they arrive, so DSH sees each model's true
+  window. `maxContextWindow` can optionally cap it.
+- **agy's own compaction is pushed to the full window**: agy treats
+  `AGY_CLI_AUTO_COMPACT_OVERRIDE` as the conversation's context token budget
+  and checkpoints or drops history beyond it. Its server default is far below
+  the window (512,000 tokens in agy's checkpointer config). agy has no way to
+  turn this off, so the plugin sets the largest value agy accepts, `100%`. agy
+  then never compacts below the model's real window, and DSH's own
+  compaction stays the only mechanism in practice.
 - **Harness tools over MCP**: verbatim JSON Schemas, delivered through the
   per-session bridge; the parser accepts the known agy MCP tool-name shapes.
   Parallel and repeated tool announcements are preserved as separate calls,
@@ -151,7 +157,7 @@ Then pick an `antigravity-native` model per agent, or set
 | --- | --- | --- |
 | `executable` | `agy` from `PATH` | The Antigravity CLI to run. |
 | `models` | auto-discovered | Pins entries and extends the discovered model list. An entry's `contextWindow` pins its capacity; otherwise family defaults apply and live reports refine them. |
-| `maxContextWindow` | `800000` | Upper bound on the context window advertised to DSH (and therefore on when DSH compacts before agy's internal checkpoint). Set to `0` to advertise raw model/learned windows. |
+| `maxContextWindow` | `0` (no cap) | Optional upper bound on the context window advertised to DSH (and therefore on when DSH compacts). `0` advertises each model's true window as agy reports it. |
 | `keepAuthEnv` | `false` | Inherit ambient `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `DSH_AGY_LOCAL_KEY` variables into agy. Off by default so a stray shell key cannot override the account you signed in with. |
 | `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
 | `settings` | permission baseline | Merged over the plugin's permissions document. |
@@ -160,7 +166,7 @@ Then pick an `antigravity-native` model per agent, or set
 | `cwd` | the harness workspace | Working directory for agy. By default the plugin reads DSH's runtime-context `Current working directory` snapshot (falling back to the plugin process cwd); set this to override it. |
 | `parkQuiesceMs` | 750 | Stream-silence window that marks a tool boundary. |
 | `transport` | `acp` | `acp` (Agent Client Protocol over `agy acp`) or `stream-json` (the older print-mode wire). |
-| `autoCompactOverride` | `990000` | agy's auto-compaction threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window. The default compacts deterministically at 990k tokens, just below the 1M window, while DSH's own session compression stays the primary mechanism. `""` or `off` restores agy's server default. |
+| `autoCompactOverride` | `100%` | agy's context token budget (`AGY_CLI_AUTO_COMPACT_OVERRIDE`): a token count, `K`/`M` shorthand, or a percentage of the model's context window (agy clamps to the window). agy checkpoints or drops history beyond it, and fails a turn whose newest input alone exceeds it. `100%` is the largest budget agy allows, so agy never compacts below the true window and DSH's own compaction stays the only mechanism in practice. `""` or `off` restores agy's much lower server default. |
 | `idleMinutes` / `parkedMinutes` | 5 / 30 | Idle process lifetimes. |
 | `mcpConfigPath` | `$ANTIGRAVITY_GEMINI_DIR/config/mcp_config.json` or `~/.gemini/config/mcp_config.json` | Where the harness MCP entry is installed for `stream-json`. ACP registers the bridge per session. |
 

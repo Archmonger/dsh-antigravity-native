@@ -868,11 +868,11 @@ test('a parked acp tool round forwards injected nudges to agy', async (t) => {
   assert.match(JSON.stringify(results[0].result), new RegExp(reminder))
 })
 
-test('the auto-compact override defaults to 990k and rides the launch env', async (t) => {
+test('the auto-compact override defaults to the full window and rides the launch env', async (t) => {
   const { config, startups } = sandbox(t)
   const adapter = adapterFor(config(), t)
   await collect(adapter, { sessionId: 'env-1', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
-  assert.equal(startups()[0].autoCompact, '990000', 'the default compacts at 990k, just below the 1M window')
+  assert.equal(startups()[0].autoCompact, '100%', 'agy only compacts at the model\'s full window')
 
   const custom = adapterFor(config({ autoCompactOverride: '95%' }), t)
   await collect(custom, { sessionId: 'env-2', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
@@ -1573,4 +1573,15 @@ test('the direct (non-wire) adapter never emits context estimates', async (t) =>
   })
   assert.equal(toolCallsOf(second).length, 1)
   assert.equal(second.filter((chunk) => chunk.type === 'context-estimate').length, 0)
+})
+
+test('by default DSH sees the true window agy reports, uncapped', async (t) => {
+  const { config } = sandbox(t)
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  assert.equal(adapter.catalog.maxContextWindow, 0, 'no advertised-window cap by default')
+  await collect(adapter, { sessionId: 'window-1', model: 'gemini-test', messages: [user('hi')], tools: TOOLS })
+  // The fake reports `size: 1048576` in its usage_update, as agy does.
+  assert.equal((await adapter.catalog.get('gemini-test')).contextWindow, 1_048_576)
+  adapter.catalog.setContextWindow('claude-test', 1_000_000)
+  assert.equal((await adapter.catalog.get('claude-test')).contextWindow, 1_000_000)
 })
