@@ -1507,3 +1507,70 @@ test('a large ephemeral side call hydrates instead of ACK replay', async (t) => 
     check.close()
   }
 })
+
+test('a tool call agy runs without a model call reports a context estimate and fits agy inline cap', async (t) => {
+  const { config, dir, acpToolResults } = sandbox(t, {
+    FAKE_ACP_SCENARIO: 'tool-pair',
+    FAKE_ACP_TOOL_ARGS: JSON.stringify({ command: 'cat big.log' }),
+  })
+  const adapter = new AntigravityAdapter({
+    config: config({ transport: 'acp', executable: FAKE_ACP }),
+    ctx: { get: () => undefined },
+    contextEstimates: true,
+  })
+  t.after(() => adapter.dispose())
+  const base = { sessionId: 'pair-1', model: 'gemini-4-neon', tools: TOOLS }
+  const first = await collect(adapter, { ...base, messages: [user('read the log twice')] })
+  const [call1] = toolCallsOf(first)
+  assert.equal(first.filter((chunk) => chunk.type === 'context-estimate').length, 0, 'a step with a model call reports real usage')
+  assert.ok(first.some((chunk) => chunk.type === 'usage'))
+  const conversationId = adapter.entries.get('pair-1').process.session.conversationId
+
+  // A 30 KB result: agy would replace all of it with a spill-file pointer.
+  const big = Array.from({ length: 500 }, (_, i) => `line ${String(i).padStart(4, '0')} ${'x'.repeat(50)}`).join('\n')
+  const history1 = [
+    user('read the log twice'),
+    assistantToolCall(call1.id, 'bash', { command: 'cat big.log' }),
+    toolResult(call1.id, big),
+  ]
+  const second = await collect(adapter, { ...base, messages: history1 })
+  const [call2] = toolCallsOf(second)
+  assert.ok(call2 !== undefined && call2.id !== call1.id, 'agy announces the second call')
+  assert.equal(second.filter((chunk) => chunk.type === 'usage').length, 0, 'no model call ran, so no real usage')
+  const estimates = second.filter((chunk) => chunk.type === 'context-estimate')
+  assert.equal(estimates.length, 1, 'the continuation reports where the context stands')
+
+  const delivered = acpToolResults()[0]
+  const deliveredText = (delivered.content ?? delivered.result?.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
+  assert.ok(Buffer.byteLength(deliveredText) <= 9_600, `delivered ${Buffer.byteLength(deliveredText)} bytes`)
+  assert.match(deliveredText, /Output truncated for the Antigravity MCP bridge/)
+  const saved = /saved at (\S+?);/.exec(deliveredText)?.[1]
+  // agy only lets a conversation read_file its own brain directory.
+  assert.ok(saved?.startsWith(join(dir, 'gemini-home', 'antigravity-cli', 'brain', conversationId, 'dsh-tool-output')), saved)
+  assert.equal(readFileSync(saved, 'utf8'), big, 'the full output is kept for read_file')
+  // THOUGHT_USAGE in the fake: prompt 100, output 20, plus the delivered result.
+  assert.equal(estimates[0].cachedTokens, 100)
+  assert.equal(estimates[0].promptTokens, 120 + Math.ceil(deliveredText.length / 4))
+
+  const third = await collect(adapter, {
+    ...base,
+    messages: [...history1, assistantToolCall(call2.id, 'bash', { command: 'cat big.log' }), toolResult(call2.id, 'short')],
+  })
+  assert.match(textOf(third), /twice/)
+  assert.equal(third.filter((chunk) => chunk.type === 'context-estimate').length, 0)
+  assert.ok(third.some((chunk) => chunk.type === 'usage'), 'the next model call reports real usage again')
+})
+
+test('the direct (non-wire) adapter never emits context estimates', async (t) => {
+  const { config } = sandbox(t, { FAKE_ACP_SCENARIO: 'tool-pair', FAKE_ACP_TOOL_ARGS: '{}' })
+  const adapter = adapterFor(config({ transport: 'acp', executable: FAKE_ACP }), t)
+  const base = { sessionId: 'pair-2', model: 'gemini-4-neon', tools: TOOLS }
+  const first = await collect(adapter, { ...base, messages: [user('go')] })
+  const [call1] = toolCallsOf(first)
+  const second = await collect(adapter, {
+    ...base,
+    messages: [user('go'), assistantToolCall(call1.id, 'bash', {}), toolResult(call1.id, 'ok')],
+  })
+  assert.equal(toolCallsOf(second).length, 1)
+  assert.equal(second.filter((chunk) => chunk.type === 'context-estimate').length, 0)
+})

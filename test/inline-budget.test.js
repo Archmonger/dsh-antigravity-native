@@ -1,0 +1,59 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { INLINE_RESULT_BYTES, estimateTokens, fitInline } from '../lib/inline-budget.js'
+
+const scratch = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-inline-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+const size = (result) => result.content.reduce((sum, block) =>
+  sum + (block.type === 'image' ? Buffer.from(block.data, 'base64').length : Buffer.byteLength(block.text)), 0)
+const image = (bytes) => ({ type: 'image', mimeType: 'image/png', data: Buffer.alloc(bytes, 7).toString('base64') })
+
+test('a result within the cap passes through untouched', () => {
+  const result = { content: [{ type: 'text', text: 'hello' }, image(4_000)] }
+  assert.equal(fitInline(result, { dir: '/nonexistent' }), result)
+})
+
+test('long text keeps its head inline and saves the whole output', (t) => {
+  const dir = scratch(t)
+  const full = Array.from({ length: 2_000 }, (_, i) => `row ${i} ${'é'.repeat(10)}`).join('\n')
+  const fitted = fitInline({ content: [{ type: 'text', text: full }], isError: true }, { dir, id: 'call/1', now: 1 })
+  assert.equal(fitted.isError, true)
+  assert.ok(size(fitted) <= INLINE_RESULT_BYTES)
+  const text = fitted.content[0].text
+  assert.ok(text.startsWith('row 0 '))
+  assert.ok(!text.includes('\uFFFD'), 'no split multi-byte character')
+  const match = /showing lines 1–(\d+) of 2000 .* saved at (\S+); read the rest with your read_file tool \(from line (\d+)\)/.exec(text)
+  assert.ok(match, text.slice(-400))
+  assert.equal(Number(match[3]), Number(match[1]) + 1)
+  assert.equal(readFileSync(match[2], 'utf8'), full)
+  assert.ok(match[2].startsWith(dir) && match[2].endsWith('1-call1.txt'))
+})
+
+test('an oversized image is saved for read_file while small ones stay inline', (t) => {
+  const dir = scratch(t)
+  const big = image(40_000)
+  const fitted = fitInline({ content: [{ type: 'text', text: 'Screenshot taken.' }, image(1_000), big] }, { dir, id: 'c2', now: 2 })
+  assert.ok(size(fitted) <= INLINE_RESULT_BYTES)
+  assert.equal(fitted.content.filter((block) => block.type === 'image').length, 1, 'the small image stays inline')
+  const note = fitted.content.map((block) => block.text ?? '').join('\n')
+  assert.match(note, /Screenshot taken\./)
+  const path = /Image 2 \(image\/png, 39\.1 KB\).* saved at (\S+) — open that file with your read_file tool/.exec(note)?.[1]
+  assert.ok(path?.endsWith('.png'))
+  assert.deepEqual(readFileSync(path), Buffer.from(big.data, 'base64'))
+})
+
+test('without an overflow directory the result is still cut to fit', () => {
+  const fitted = fitInline({ content: [{ type: 'text', text: 'y'.repeat(50_000) }] })
+  assert.ok(size(fitted) <= INLINE_RESULT_BYTES)
+  assert.match(fitted.content[0].text, /could not be saved/)
+})
+
+test('token estimates count text at four characters and images at a fixed cost', () => {
+  assert.equal(estimateTokens({ content: [{ type: 'text', text: 'abcdefgh' }, image(10)] }), 2 + 1_100)
+})

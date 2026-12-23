@@ -84,7 +84,23 @@ against live CLI builds, are documented in
   call's disjoint input/output/cache counters. ACP's per-prompt cumulative
   `turnUsage` and stream-json's conversation-cumulative totals are both
   reduced to the current call, so the harness meter tracks the real context
-  size instead of sums or stale deltas.
+  size instead of sums or stale deltas. agy runs the tool calls of one model
+  response one at a time, so each parallel call after the first becomes a DSH
+  step with no model call and no usage. On the wire path those steps send a
+  flagged context estimate: the last call's context plus the results
+  delivered since. Usage-driven middleware such as billion-context reads it
+  instead of falling back to a raw history estimate, which could read several
+  times the real context and trigger emergency compaction or truncation that
+  forces agy to rebuild its cache. The plugin's own decoder drops the estimate,
+  so DSH's token totals only count real calls.
+- **Tool results stay visible to the model**: agy shows at most about 10 KiB
+  of one MCP tool result inline. Larger text is replaced wholesale by a
+  spill-file pointer, and larger images are dropped without the model seeing
+  them. Results are therefore fitted to the cap. The head of long text and
+  small images stay inline. The rest is saved in the conversation's
+  `brain/<id>/dsh-tool-output/` directory (the only place agy's `read_file`
+  may open), with a note pointing the model at it. Files are pruned after 24
+  hours.
 - **Large replays are not truncated**: agy caps one user input step at
   192,000 UTF-8 bytes (approximately 131,072 tokens) and silently drops the
   tail, which loses both history and the trailing current request. On ACP a

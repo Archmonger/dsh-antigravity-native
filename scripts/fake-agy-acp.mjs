@@ -269,6 +269,38 @@ async function runPrompt(id) {
     reply(id, { stopReason: 'end_turn', usage: USAGE })
     return
   }
+  if (SCENARIO === 'tool-pair' && firstPrompt) {
+    // One model call that asked for two tool calls. Like the real agy, the
+    // second call is only announced after the first one's result arrived,
+    // and no model call (no usage) happens in between.
+    for (const callId of ['call-1', 'call-2']) {
+      const toolCall = {
+        toolCallId: callId,
+        name: `mcp_dsh-harness_${TOOL}`,
+        args: TOOL_ARGS,
+        status: 'pending',
+        kind: 'execute',
+        title: `MCP Tool ${TOOL}`,
+      }
+      update('tool_call', toolCall)
+      await sleep(TICK_MS)
+      if (!(await requestPermission(toolCall))) {
+        reply(id, { stopReason: 'end_turn', usage: THOUGHT_USAGE })
+        return
+      }
+      update('tool_call_update', { toolCallId: callId, status: 'in_progress' })
+      const result = await mcpCall(TOOL, TOOL_ARGS)
+      update('tool_call_update', {
+        toolCallId: callId,
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: JSON.stringify(result) } }],
+      })
+    }
+    usageUpdate({ inputTokens: 300, cachedReadTokens: 100, outputTokens: 11 })
+    message(`Done after running ${TOOL} twice.`, 'step-3')
+    reply(id, { stopReason: 'end_turn', usage: { ...cumulative } })
+    return
+  }
   thought('Two steps of reasoning in one block.', 'step-1')
   await sleep(TICK_MS)
   message('The sky is blue. ', 'step-2')
