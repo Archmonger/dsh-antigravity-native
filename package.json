@@ -1,6 +1,6 @@
 {
   "name": "@archiethemonger/dsh-antigravity-native",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Antigravity Native provider for DeepSeek Harness, wrapping the Google Antigravity CLI (agy) headless ACP and stream-json protocols with a generic OpenAI wire bridge for host middleware. The CLI stays the agent brain; the harness owns tools, history, compaction and UI, and DSH tools reach agy through a per-session MCP bridge.",
   "type": "module",
   "main": "index.js",
