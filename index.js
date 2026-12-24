@@ -39,10 +39,11 @@ export function apply(ctx, config = {}) {
         }))
       })
     }
-    if (typeof llm.registerConfigurableProviders === 'function') {
-      llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
-    }
+    const offer = typeof llm.registerConfigurableProviders === 'function'
+      ? llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
+      : undefined
     return () => {
+      offer?.withdraw?.()
       registration()
       return adapter.dispose()
     }
