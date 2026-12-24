@@ -43,7 +43,7 @@ export function apply(ctx, config = {}) {
       ? llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
       : undefined
     return () => {
-      offer?.withdraw?.()
+      offer?.()
       registration()
       return adapter.dispose()
     }
