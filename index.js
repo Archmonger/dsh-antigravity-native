@@ -60,5 +60,3 @@ export function apply(ctx, config = {}) {
     }
   }, 'antigravity-native: provider')
 }
-
-export default apply
