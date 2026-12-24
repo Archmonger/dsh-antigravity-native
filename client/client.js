@@ -9,7 +9,7 @@
  * every candidate, so a disabled model stays on the list and can be enabled.
  */
 window.__ModuleLoader__.load({
-	id: "dsh-antigravity-native",
+	id: "@archiethemonger/dsh-antigravity-native",
 	factory: (require) => {
 		var module = { exports: {} };
 

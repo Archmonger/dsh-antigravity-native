@@ -29,20 +29,31 @@ export function apply(ctx, config = {}) {
     // delaying plugin activation or sending a prompt.
     adapter.catalog.warm()
     const llm = ctx.llm
+    let stopDiscovery
     if (typeof llm.registerModelDiscovery === 'function') {
-      llm.registerModelDiscovery(name, async () => {
-        if (adapter.catalog.candidates().length === 0) await adapter.catalog.refresh()
-        return adapter.catalog.candidates().map((model) => ({
-          id: model.id,
-          name: model.name,
-          ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
-        }))
-      })
+      try {
+        stopDiscovery = llm.registerModelDiscovery(name, async () => {
+          if (adapter.catalog.candidates().length === 0) await adapter.catalog.refresh()
+          return adapter.catalog.candidates().map((model) => ({
+            id: model.id,
+            name: model.name,
+            ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+          }))
+        })
+      } catch (error) {
+        ctx.logger?.warn?.('antigravity-native: model discovery for "%s" not registered', name, error)
+      }
     }
-    const offer = typeof llm.registerConfigurableProviders === 'function'
-      ? llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
-      : undefined
+    let offer
+    if (typeof llm.registerConfigurableProviders === 'function') {
+      try {
+        offer = llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
+      } catch (error) {
+        ctx.logger?.warn?.('antigravity-native: provider directory entry not registered', error)
+      }
+    }
     return () => {
+      stopDiscovery?.()
       offer?.()
       registration()
       return adapter.dispose()
