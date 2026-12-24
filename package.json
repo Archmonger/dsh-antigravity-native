@@ -6,6 +6,7 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -13,6 +14,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "license": "MIT",
@@ -41,10 +49,12 @@
     "node": ">=18.14.0"
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "~3.19.0",
     "@modelcontextprotocol/sdk": "1.32.2"
   },
   "files": [
     "index.js",
+    "client/*.js",
     "lib/*.js",
     "lib/*.mjs",
     "cordis.patch.yml",
