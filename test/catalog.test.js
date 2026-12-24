@@ -77,7 +77,7 @@ test('ids without an effort suffix stay standalone entries', async (t) => {
   )
 })
 
-test('configured models extend and overlay discovery, with auto always present', async (t) => {
+test('a non-empty models list is an exact allowlist; discovery still reports every candidate', async (t) => {
   const dir = sandbox(t)
   const catalog = new ModelCatalog({
     launch: () => ({ executable: FAKE_AGY, env: process.env, cwd: dir }),
@@ -87,9 +87,20 @@ test('configured models extend and overlay discovery, with auto always present',
   await catalog.refresh()
   assert.deepEqual(
     catalog.list().map((model) => model.id),
-    ['auto', 'declared', 'gemini-test'],
-    'configured pins stay and discovered models are added',
+    ['auto', 'declared'],
+    'discovered models stay out of the picker while an allowlist is set',
   )
+  assert.ok(
+    catalog.candidates().some((model) => model.id === 'gemini-test'),
+    'the settings card can still list every discovered model to re-enable it',
+  )
+})
+
+test('an unset models list offers every discovered model', async (t) => {
+  const dir = sandbox(t)
+  const catalog = new ModelCatalog({ launch: () => ({ executable: FAKE_AGY, env: process.env, cwd: dir }), models: () => undefined })
+  await catalog.refresh()
+  assert.deepEqual(catalog.list().map((model) => model.id), ['auto', 'gemini-test'])
 })
 
 test('a failed probe keeps the current catalog', async (t) => {
