@@ -11,6 +11,8 @@
 
 import { AntigravityAdapter, PROVIDER } from './lib/adapter.js'
 
+export { Config } from './lib/config.js'
+
 export const name = 'antigravity-native'
 export const inject = ['llm']
 
@@ -26,6 +28,20 @@ export function apply(ctx, config = {}) {
     // Discover models in the background so the picker is accurate without
     // delaying plugin activation or sending a prompt.
     adapter.catalog.warm()
+    const llm = ctx.llm
+    if (typeof llm.registerModelDiscovery === 'function') {
+      llm.registerModelDiscovery(name, async () => {
+        if (adapter.catalog.candidates().length === 0) await adapter.catalog.refresh()
+        return adapter.catalog.candidates().map((model) => ({
+          id: model.id,
+          name: model.name,
+          ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+        }))
+      })
+    }
+    if (typeof llm.registerConfigurableProviders === 'function') {
+      llm.registerConfigurableProviders([{ provider: PROVIDER, displayName: 'Antigravity', settingsNs: name, settingsPath: [] }])
+    }
     return () => {
       registration()
       return adapter.dispose()

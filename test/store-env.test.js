@@ -35,6 +35,19 @@ test('childEnv sets the auto-compact override only when given one', () => {
   assert.equal('AGY_CLI_AUTO_COMPACT_OVERRIDE' in childEnv(undefined, ''), false, 'empty means agy server default')
 })
 
+test('childEnv pins agy to no self-update and file-backed sign-in, even over ambient values', () => {
+  process.env.AGY_CLI_DISABLE_AUTO_UPDATE = '0'
+  process.env.AGY_ACP_FORCE_FILE_STORAGE = '0'
+  try {
+    const env = childEnv(undefined)
+    assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+    assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, '1')
+  } finally {
+    delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+    delete process.env.AGY_ACP_FORCE_FILE_STORAGE
+  }
+})
+
 test('childEnv strips ambient Google credential variables unless asked to keep them', () => {
   const saved = Object.fromEntries(STRIPPED_AUTH_ENV_KEYS.map((key) => [key, process.env[key]]))
   for (const key of STRIPPED_AUTH_ENV_KEYS) process.env[key] = 'stray-key'
