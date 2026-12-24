@@ -27,18 +27,22 @@ agy --input-format stream-json --output-format stream-json \
   `--gemini-dir`/`--gemini_dir`) while the plugin is loaded and removed on
   dispose. The file is merged, preserves unrelated entries, and is left
   untouched and reported if malformed or unreadable.
-- `--settings` carries the permission baseline: `agentMode: ""` (Default),
-  allow `mcp(dsh-harness/*)` and `read_file(<appDataDir>/mcp)` for the lazy
-  MCP schema cache, deny the workspace roots (runtime-context workspace or
-  configured cwd, plus `--add-dir`), the sensitive built-ins (see `ACTION_DENY`
-  in `lib/adapter.js`), and every existing sibling along the schema cache's
+- With `nativeTools: false` (the default), `--settings` carries the permission
+  baseline: `agentMode: ""` (Default), allow `mcp(dsh-harness/*)` and
+  `read_file(<appDataDir>/mcp)` for the lazy MCP schema cache, deny the
+  workspace roots (runtime-context workspace or configured cwd, plus
+  `--add-dir`), the sensitive built-ins (see `ACTION_DENY` in
+  `lib/adapter.js`), and every existing sibling along the schema cache's
   ancestor chain (root dirs such as `/etc`, `/tmp`, `/usr`, non-workspace home
   dirs, the shared Gemini config dir, and agy's log/conversation/settings
   dirs). Deny precedence makes that sibling enumeration the way to confine
   `read_file` to the cache without denying the cache's own path chain.
-  If a workspace root overlaps the schema cache, deny precedence would block
-  the schema loader: stream-json refuses to launch that configuration, while
-  ACP warns once and skips the overlapping root deny.
+  In the default mode, if a workspace root overlaps the schema cache, deny
+  precedence would block the schema loader: stream-json refuses to launch that
+  configuration, while ACP warns once and skips the overlapping root deny.
+  With `nativeTools: true` (opt-in native agy tools), the sensitive-built-in,
+  workspace and outside-read denials are omitted; only internal-path
+  `read_file` denies plus `denyTools` remain.
   **CORRECTED 2026-12-14**: agy's
   permission grants are `action(target)` strings, not tool names — bare
   tool names like `run_command` are invalid grant strings that agy discards
@@ -181,16 +185,17 @@ carries `output`) is correctly skipped as an already-announced call.
   user-configured deny rule", while `read_file(<appDataDir>/mcp)` succeeds.
   The earlier conclusion was a false negative caused by agy defaulting
   headless runs to Auto, where outside-workspace reads are auto-allowed.
-- Both transports therefore write `agentMode: ""` (Default): stream-json
-  headless Ask is auto-denied, while ACP's client gate always allows whatever
-  reaches it, so the settings deny rules are the enforcement point. The
-  settings allow harness MCP tools plus the lazy MCP schema cache directory
-  (`<appDataDir>/mcp`), deny `command(*)`/`write_file(*)`/`read_url(*)`/
-  `execute_url(*)`, the workspace roots (the DSH runtime-context workspace or
-  configured cwd, plus `--add-dir`), and existing siblings along the schema
-  cache's ancestor chain (root dirs such as `/etc`, `/tmp`, `/usr`,
-  non-workspace home dirs, the Gemini config dir, and agy's
-  log/conversation/settings dirs).
+- In the default mode (`nativeTools: false`), both transports therefore write
+  `agentMode: ""` (Default): stream-json headless Ask is auto-denied, while
+  ACP's client gate always allows whatever reaches it, so the settings deny
+  rules are the enforcement point. The settings allow harness MCP tools plus
+  the lazy MCP schema cache directory (`<appDataDir>/mcp`), deny
+  `command(*)`/`write_file(*)`/`read_url(*)`/`execute_url(*)`, the workspace
+  roots (the DSH runtime-context workspace or configured cwd, plus `--add-dir`),
+  and existing siblings along the schema cache's ancestor chain (root dirs
+  such as `/etc`, `/tmp`, `/usr`, non-workspace home dirs, the Gemini config
+  dir, and agy's log/conversation/settings dirs). With `nativeTools: true`,
+  only internal-path `read_file` denies plus `denyTools` are written.
 - On ACP the permission gate ALWAYS selects an allow option. A reject, cancel,
   JSON-RPC error, or other non-allow answer ends the turn after the reasoning
   streamed so far, with no reply (verified live 2026-12-14: Neon's first
@@ -199,9 +204,13 @@ carries `output`) is correctly skipped as an already-announced call.
   denied internally by agy's settings, where the model gets an ordinary tool
   error and continues. A read that reaches the gate is allowed rather than
   killing the turn.
-- The harness still owns every tool it offers; workspace reads that are denied
-  in settings do not execute, and the model receives the denial and can use
-  the harness tool instead.
+- In the default mode the harness still owns every tool it offers; workspace
+  reads that are denied in settings do not execute, and the model receives the
+  denial and can use the harness tool instead. With `nativeTools: true`,
+  overlapping DSH core tools are withheld from the MCP bridge by default
+  (`bridgeTools: 'plugins'`) while non-overlapping plugin and harness-control
+  tools stay bridged; `bridgeTools`, `coreTools` and `bridgeToolNames` control
+  that surface.
 - On teardown the plugin writes a best-effort `{event:"interrupt"}` to stdin;
   agy 1.5.30 logs `warning: ignoring unsupported stream input message event
   "interrupt"`. Expected and harmless — teardown relies on stdin close and

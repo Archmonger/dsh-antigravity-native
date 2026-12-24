@@ -34,11 +34,12 @@ This is a port of the design shipped by [dsh-claude-agent](https://github.com/cl
   (possibly rewritten) result to agy and converts its stream back into
   Chat Completions. This keeps third-party context managers and compression
   plugins working without provider-specific integration.
-- **The harness owns tools, history, compaction and UI.** agy's built-in
-  tools are denied at launch; the harness's tools are exposed to agy through
-  a per-session MCP bridge (an owner-only Unix socket this process serves,
-  authenticated with a per-session token, proxied by a stdio bridge agy
-  spawns).
+- **The harness owns tools, history, compaction and UI by default.** agy's
+  built-in tools are denied at launch; the harness's tools are exposed to agy
+  through a per-session MCP bridge (an owner-only Unix socket this process
+  serves, authenticated with a per-session token, proxied by a stdio bridge
+  agy spawns). Set `nativeTools: true` to let agy use its own built-ins
+  instead (see [Tool policy](#tool-policy)).
 - **Tool rounds survive.** A tool round is two harness calls but one agy
   turn, so the process is parked when a harness-mapped tool announcement is
   followed by a quiescent stream, then resumed in place with the results.
@@ -159,7 +160,11 @@ Then pick an `antigravity-native` model per agent, or set
 | `models` | auto-discovered | Pins entries and extends the discovered model list. An entry's `contextWindow` pins its capacity; otherwise family defaults apply and live reports refine them. |
 | `maxContextWindow` | `0` (no cap) | Optional upper bound on the context window advertised to DSH (and therefore on when DSH compacts). `0` advertises each model's true window as agy reports it. |
 | `keepAuthEnv` | `false` | Inherit ambient `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `DSH_AGY_LOCAL_KEY` variables into agy. Off by default so a stray shell key cannot override the account you signed in with. |
-| `denyTools` | `[]` | Extra deny entries appended to the action baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
+| `denyTools` | `[]` | Extra deny entries appended to the generated permission baseline. Entries must be agy grant strings (`action(target)`, e.g. `command(git push)`); bare tool names are silently discarded by agy. |
+| `nativeTools` | `false` | When `true`, let agy use its own built-in tools (shell, file I/O, search) instead of DSH tools. Omit the action baseline and workspace/outside `read_file` denials, keeping only internal agy path denies, and default `bridgeTools` to `'plugins'`. |
+| `bridgeTools` | `true` when `nativeTools: false`; `'plugins'` when `nativeTools: true` | Which DSH tools are exposed over the MCP bridge: `true`/`'all'` bridges every schema, `'plugins'` withholds the overlapping DSH core tools unless `bridgeToolNames` re-enables them, and `false` bridges none. |
+| `coreTools` | `bash`, `read`, `write`, `edit`, `glob`, `grep`, `read_image`, `working_directory` | Replaces the overlapping-tool list that `bridgeTools: 'plugins'` suppresses. |
+| `bridgeToolNames` | `[]` | Extra tool names that stay bridged even when they appear in the suppressed set (exceptions for `bridgeTools: 'plugins'`). |
 | `settings` | permission baseline | Merged over the plugin's permissions document. |
 | `cliDirName` | `dsh-antigravity-native` | The agy cli subdirectory holding the plugin's permissions file. |
 | `extraArgs` | `[]` | Extra argv appended to every launch. |
@@ -196,8 +201,9 @@ accepts image blocks in its `{type, data, mimeType}` shape.
 
 ### Tool policy
 
-agy's permission grants are `action(target)` strings, not tool names — bare
-names like `run_command` are invalid grant strings agy discards. The plugin
+By default (`nativeTools: false`) the harness owns the tool surface. agy's
+permission grants are `action(target)` strings, not tool names — bare names
+like `run_command` are invalid grant strings agy discards. The plugin
 therefore denies agy's sensitive built-ins through the action vocabulary:
 `command(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` (`edit_file` is
 covered by `write_file`), with the harness MCP bridge allowed via
@@ -205,24 +211,40 @@ covered by `write_file`), with the harness MCP bridge allowed via
 agy builds default headless runs to Auto, which auto-allows file reads outside
 the workspace.
 
+Set `nativeTools: true` to opt into agy's own built-in tools (shell, file I/O,
+search, image reading) instead. That mode omits the action baseline and the
+workspace/outside `read_file` denials, keeping only `read_file` denials for
+agy's internal log, conversation, cli-dir and shared config directories. It
+also defaults `bridgeTools` to `'plugins'`, which withholds the overlapping DSH
+core tools (`bash`, `read`, `write`, `edit`, `glob`, `grep`, `read_image`,
+`working_directory`) from the MCP bridge while keeping plugin tools and DSH
+control surfaces (`subagent`, `*_goal`, `ask_user_question`, `schedule_*`,
+`skill`, `present`) bridged. Set `bridgeTools: true` or `'all'` to bridge every
+harness tool, `bridgeTools: false` to bridge none, `coreTools` to replace the
+suppressed list, and `bridgeToolNames` to re-enable specific overlapping
+tools. `denyTools` is appended to whichever baseline the selected mode
+generates.
+
 The launch cwd comes from DSH's runtime-context snapshot
-(`working-directory:current`); `cwd` in the config overrides it. Using the real
-workspace matters because agy auto-allows workspace reads in Default mode while
-reads outside it go to Ask. The workspace root (and every `--add-dir` root) is
-denied explicitly with `read_file(<root>)`, because agy auto-allows workspace
-reads in Default mode. The single exception is agy's lazy MCP schema cache
-under `<appDataDir>/mcp`: that directory is allowed with `read_file(<dir>)` so
-the hidden built-in can load harness tool schemas. Because deny rules win over
-allow rules, the plugin also denies every existing sibling along the schema
-cache's ancestor chain (root directories such as `/etc`, `/tmp` and `/usr`,
-non-workspace home directories, the shared Gemini config dir, and agy's
-log/conversation/settings dirs) plus the workspace roots. That confines
-built-in reads to the schema cache without denying its path chain. `read_file`
-is permission-managed (verified live on agy 1.5.31 — the old "hidden tool
-ignores deny" observation was wrong).
+(`working-directory:current`); `cwd` in the config overrides it. In the default
+mode, the workspace root (and every `--add-dir` root) is denied explicitly with
+`read_file(<root>)`, because agy auto-allows workspace reads in Default mode
+while reads outside it go to Ask. The single allow exception is agy's lazy MCP
+schema cache under `<appDataDir>/mcp`: that directory is allowed with
+`read_file(<dir>)` so the hidden built-in can load harness tool schemas.
+Because deny rules win over allow rules, the plugin also denies every existing
+sibling along the schema cache's ancestor chain (root directories such as
+`/etc`, `/tmp` and `/usr`, non-workspace home directories, the shared Gemini
+config dir, and agy's log/conversation/settings dirs) plus the workspace roots.
+That confines built-in reads to the schema cache without denying its path
+chain. `read_file` is permission-managed (verified live on agy 1.5.31 — the old
+"hidden tool ignores deny" observation was wrong).
 If the workspace and the schema cache overlap, the `stream-json` transport
 refuses to launch (deny precedence would make the schema loader unusable);
 on ACP the plugin logs a warning and skips the overlapping root deny.
+With `nativeTools: true`, none of the workspace or outside-read denials are
+generated; agy's Default mode auto-allows workspace reads and sends outside
+reads to Ask.
 
 On the `acp` transport the policy is written to a permissions file in a
 dedicated cli directory (`<geminiDir>/<appDataDir>/<cliDirName>/settings.json`,
@@ -245,18 +267,18 @@ other MCP servers agy starts never see them. On `stream-json` they travel in
 agy's environment, which agy forwards to every MCP server it spawns; use ACP
 when other MCP servers are configured if that residual exposure matters.
 
-These denials are enforced inside agy: the tool call fails before the client
-permission gate and the model continues with the error. On `stream-json`,
-paths that are not explicitly allowed fall to agy's Ask, which headless
-auto-denies. On ACP the client gate ALWAYS selects an allow option: a reject or
-error response at that gate ends the turn immediately after the reasoning
-streamed so far, with no reply. Policy therefore lives entirely in the
-settings file, where agy turns a denied built-in into an ordinary tool error
-the model can recover from. A read that still reaches the gate (for example a
-file created after launch in a directory outside the generated deny list) is
-allowed rather than killing the turn. As a safety net, a turn that ends at a
-clean stop without any text or tool-call content — the agent stopping
-internally mid-thought — is surfaced as an error instead of an empty
+In the default mode, these denials are enforced inside agy: the tool call fails
+before the client permission gate and the model continues with the error. On
+`stream-json`, paths that are not explicitly allowed fall to agy's Ask, which
+headless auto-denies. On ACP the client gate ALWAYS selects an allow option: a
+reject or error response at that gate ends the turn immediately after the
+reasoning streamed so far, with no reply. Policy therefore lives entirely in
+the settings file, where agy turns a denied built-in into an ordinary tool
+error the model can recover from. A read that still reaches the gate (for
+example a file created after launch in a directory outside the generated deny
+list) is allowed rather than killing the turn. As a safety net, a turn that
+ends at a clean stop without any text or tool-call content — the agent
+stopping internally mid-thought — is surfaced as an error instead of an empty
 "completed" turn.
 
 Thinking rendering lives on the `acp` transport: the protocol defines
