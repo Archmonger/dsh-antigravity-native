@@ -3,8 +3,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import { AcpSession, acpEffort, splitVariant, stopReasonError } from '../lib/acp.js'
+
+const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 const TOOLS = [
   { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
@@ -146,6 +149,17 @@ test('the handshake opens a session and selects model and effort', async (t) => 
   assert.equal(requests[3].params.configId, 'thought_level')
   assert.equal(requests[3].params.value, 'xhigh')
   assert.equal(session.conversationId, 's1')
+  await session.stop()
+})
+
+test('the ACP handshake identifies as T3 Code', async (t) => {
+  const { session, written } = await openSession(t)
+  const initialize = requestsOf(written).find((request) => request.method === 'initialize')
+  assert.deepEqual(initialize.params.clientInfo, {
+    name: 't3-code',
+    title: 'T3 Code',
+    version: PACKAGE_VERSION,
+  })
   await session.stop()
 })
 

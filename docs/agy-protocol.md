@@ -224,7 +224,9 @@ carries `output`) is correctly skipped as an already-announced call.
 The `acp` transport (`lib/acp.js`) drives `agy acp` over stdio JSON-RPC.
 Verified facts:
 
-- Handshake: `initialize` (protocolVersion 1) → `session/new` with
+- Handshake: `initialize` (protocolVersion 1, `clientInfo` name `t3-code`,
+  title `T3 Code`, this plugin's package version, matching T3 Code's ACP
+  client identity) → `session/new` with
   `{cwd, mcpServers}` (or `session/resume {sessionId, cwd, mcpServers}` for a
   recorded conversation) → `session/set_model {sessionId, modelId}` →
   `session/set_config_option {sessionId, configId, value}` when the model has

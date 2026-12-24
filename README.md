@@ -177,6 +177,8 @@ Client Protocol over the child's stdio (JSON-RPC: `initialize`,
 `session/new` or `session/resume` with the harness MCP bridge,
 `session/set_model`, `session/set_config_option` for the thinking level when
 the model has no variant id, `session/prompt`, `session/request_permission`).
+The `initialize` handshake identifies as `t3-code` (`T3 Code`), the same ACP
+client identifier T3 Code uses.
 Model and effort changes switch in the live session, and ACP asks the agent
 for variant, base and image payloads using the shapes the protocol expects.
 ACP is preferred over `stream-json` because it supports session resume,
