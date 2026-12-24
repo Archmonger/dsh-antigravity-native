@@ -29,6 +29,9 @@ export function apply(ctx, config = {}) {
     cwd: () => adapter.usageLaunch().cwd,
   })
   registerUsageRoute(ctx, usageReader, PROVIDER)
+  if (typeof ctx.provide === 'function') {
+    ctx.provide('antigravityUsage', usageReader)
+  }
 
   ctx.effect(() => {
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
