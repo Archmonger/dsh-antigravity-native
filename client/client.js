@@ -286,7 +286,8 @@ window.__ModuleLoader__.load({
 		function mountModelsCard(require, ctx) {
 			const React = require("react");
 			const h = React.createElement;
-			const { useState, useEffect } = React;
+			const { useState, useEffect, useRef } = React;
+			const useSafeLayoutEffect = typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : useEffect;
 
 			const titleStyle = { margin: 0, fontSize: 13, fontWeight: 500, color: "var(--dsw-alias-label-primary)" };
 			const noteStyle = { margin: 0, fontSize: 12, lineHeight: "18px", color: "var(--dsw-alias-label-tertiary)" };
@@ -384,6 +385,45 @@ window.__ModuleLoader__.load({
 			}
 
 			function AntigravityModelsCard(props) {
+				// The host renders this slot inside collapsed saved rows too, before
+				// the row's Edit button is pressed. Only the open/setup/add postures
+				// show the card; observe the host row class so expanding it reveals
+				// the details without remounting the registration.
+				const cardRef = useRef(null);
+				const [revealed, setRevealed] = useState(false);
+				useSafeLayoutEffect(() => {
+					const node = cardRef.current;
+					if (!node || typeof node.closest !== "function") {
+						setRevealed(true);
+						return undefined;
+					}
+					const row = node.closest("li");
+					if (!row) {
+						setRevealed(true);
+						return undefined;
+					}
+					const update = () => {
+						const classes = String(row.className || "").split(/\s+/);
+						const savedRow = classes.some((name) => name.endsWith("rowCard"));
+						const openRow = classes.some((name) => name.endsWith("rowCardOpen"));
+						setRevealed(!savedRow || openRow);
+					};
+					update();
+					if (typeof MutationObserver !== "function") return undefined;
+					const observer = new MutationObserver(update);
+					observer.observe(row, { attributes: true, attributeFilter: ["class"] });
+					return () => observer.disconnect();
+				}, []);
+
+				return h(
+					React.Fragment,
+					null,
+					h("span", { ref: cardRef, hidden: true, style: { display: "none" } }),
+					revealed ? h(AntigravityModelsEditor, props) : null,
+				);
+			}
+
+			function AntigravityModelsEditor(props) {
 				const route = props.provider?.provider ?? "antigravity-native";
 				const ns = props.provider?.settingsNs ?? MODELS_KEY;
 				const scope = formScope(ns);
