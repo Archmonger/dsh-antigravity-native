@@ -710,7 +710,7 @@ test('wire mode completes a full fake-agy tool round and parks/resumes inside th
   const { config, prompts } = sandbox(t)
   process.env.FAKE_AGY_SCENARIO = 'tool'
   process.env.FAKE_AGY_TOOL_ARGS = JSON.stringify({ command: 'ls' })
-  const adapter = new AntigravityAdapter({ config: config(), ctx: { get: () => undefined }, wire: true })
+  const adapter = new AntigravityAdapter({ config: { ...config(), nativeTools: false }, ctx: { get: () => undefined }, wire: true })
   t.after(() => adapter.dispose())
   const tools = [{ name: 'bash', description: 'shell', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }]
   const first = []

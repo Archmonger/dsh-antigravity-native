@@ -76,6 +76,7 @@ test('a timeline notice appended after the user turn reaches the ACP agent', asy
     config: {
       executable: FAKE_ACP,
       transport: 'acp',
+      nativeTools: false,
       mcpConfigPath: join(dir, 'mcp_config.json'),
       parkQuiesceMs: 120,
       models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
@@ -144,6 +145,7 @@ test('hidden timeline and bili notices arriving during a parked tool round reach
     config: {
       executable: FAKE_ACP,
       transport: 'acp',
+      nativeTools: false,
       mcpConfigPath: join(dir, 'mcp_config.json'),
       parkQuiesceMs: 120,
       models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],

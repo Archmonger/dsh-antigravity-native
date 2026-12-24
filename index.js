@@ -10,6 +10,7 @@
  */
 
 import { AntigravityAdapter, PROVIDER } from './lib/adapter.js'
+import { createUsageReader, registerUsageRoute } from './lib/usage.js'
 
 export { Config } from './lib/config.js'
 
@@ -22,6 +23,12 @@ export const inject = ['llm']
  */
 export function apply(ctx, config = {}) {
   const adapter = new AntigravityAdapter({ config, ctx, log: ctx.logger, wire: true })
+  const usageReader = createUsageReader({
+    executable: () => adapter.usageLaunch().executable,
+    env: () => adapter.usageLaunch().env,
+    cwd: () => adapter.usageLaunch().cwd,
+  })
+  registerUsageRoute(ctx, usageReader, PROVIDER)
 
   ctx.effect(() => {
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
