@@ -57,3 +57,26 @@ test('without an overflow directory the result is still cut to fit', () => {
 test('token estimates count text at four characters and images at a fixed cost', () => {
   assert.equal(estimateTokens({ content: [{ type: 'text', text: 'abcdefgh' }, image(10)] }), 2 + 1_100)
 })
+
+test('fitContext keeps the newest harness message (a compaction nudge) inline when older context is huge', async () => {
+  const { fitContext, inlineBytes } = await import('../lib/inline-budget.js')
+  const { mkdtempSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'fitctx-'))
+  const catalog = [{ type: 'text', text: 'skill catalog '.repeat(6000) }]
+  const nudge = [{ type: 'text', text: 'Context pressure: call compress now.' }]
+  const out = fitContext([catalog, nudge], { dir, id: 'x', limit: 6000 })
+  const text = out.map((b) => b.text).join('')
+  assert.match(text, /call compress now/)
+  assert.ok(inlineBytes(out) <= 6000)
+  const saved = /saved at (\S+\.txt)/.exec(text)[1]
+  assert.match(readFileSync(saved, 'utf8'), /skill catalog/)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('fitContext returns everything when it fits', async () => {
+  const { fitContext } = await import('../lib/inline-budget.js')
+  const out = fitContext([[{ type: 'text', text: 'a' }], [{ type: 'text', text: 'b' }]])
+  assert.deepEqual(out.map((b) => b.text), ['a', 'b'])
+})

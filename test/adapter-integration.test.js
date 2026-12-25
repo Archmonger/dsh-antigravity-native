@@ -1648,3 +1648,38 @@ test('by default DSH sees the true window agy reports, uncapped', async (t) => {
   adapter.catalog.setContextWindow('claude-test', 1_000_000)
   assert.equal((await adapter.catalog.get('claude-test')).contextWindow, 1_000_000)
 })
+
+test('a middleware nudge after a large tool result stays inline instead of spilling with the result', async (t) => {
+  const { config, acpToolResults } = sandbox(t, {
+    FAKE_ACP_SCENARIO: 'tool-pair',
+    FAKE_ACP_TOOL_ARGS: JSON.stringify({ command: 'cat big.log' }),
+  })
+  const adapter = new AntigravityAdapter({
+    config: config({ transport: 'acp', executable: FAKE_ACP }),
+    ctx: { get: () => undefined },
+    contextEstimates: true,
+  })
+  t.after(() => adapter.dispose())
+  const base = { sessionId: 'pair-nudge', model: 'gemini-4-neon', tools: TOOLS }
+  const first = await collect(adapter, { ...base, messages: [user('read the log twice')] })
+  const [call1] = toolCallsOf(first)
+  const big = Array.from({ length: 500 }, (_, i) => `line ${String(i).padStart(4, '0')} ${'x'.repeat(50)}`).join('\n')
+  const catalog = user('skill catalog entry '.repeat(1000))
+  const nudge = user('[billion-context] Context pressure: call compress on the listed ranges now.')
+  await collect(adapter, {
+    ...base,
+    messages: [
+      user('read the log twice'),
+      assistantToolCall(call1.id, 'bash', { command: 'cat big.log' }),
+      toolResult(call1.id, big),
+      catalog,
+      nudge,
+    ],
+  })
+  const delivered = acpToolResults()[0]
+  const text = (delivered.content ?? delivered.result?.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
+  assert.match(text, /call compress on the listed ranges now/, 'the nudge reaches the model inline')
+  assert.match(text, /Output truncated for the Antigravity MCP bridge/)
+  assert.match(text, /Harness context \(\d+ bytes\) is too large to show inline/)
+  assert.ok(Buffer.byteLength(text) <= 10_240, `delivered ${Buffer.byteLength(text)} bytes`)
+})
