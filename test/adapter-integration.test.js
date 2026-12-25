@@ -1665,7 +1665,8 @@ test('a middleware nudge after a large tool result stays inline instead of spill
   const [call1] = toolCallsOf(first)
   const big = Array.from({ length: 500 }, (_, i) => `line ${String(i).padStart(4, '0')} ${'x'.repeat(50)}`).join('\n')
   const catalog = user('skill catalog entry '.repeat(1000))
-  const nudge = user('[billion-context] Context pressure: call compress on the listed ranges now.')
+  // Real bili nudges are about 9.6 KB: request first, fixed rules, ranges last.
+  const nudge = user(`This is an efficiency nudge to compress early.\n${'- fixed rule text\n'.repeat(500)}Compressible ranges (1, oldest first):\n  m00001–m00477  478 msgs`)
   await collect(adapter, {
     ...base,
     messages: [
@@ -1678,7 +1679,8 @@ test('a middleware nudge after a large tool result stays inline instead of spill
   })
   const delivered = acpToolResults()[0]
   const text = (delivered.content ?? delivered.result?.content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
-  assert.match(text, /call compress on the listed ranges now/, 'the nudge reaches the model inline')
+  assert.match(text, /efficiency nudge to compress early/, 'the nudge request reaches the model inline')
+  assert.match(text, /m00001–m00477 {2}478 msgs/, 'the ranges reach the model inline')
   assert.match(text, /Output truncated for the Antigravity MCP bridge/)
   assert.match(text, /Harness context \(\d+ bytes\) is too large to show inline/)
   assert.ok(Buffer.byteLength(text) <= 10_240, `delivered ${Buffer.byteLength(text)} bytes`)

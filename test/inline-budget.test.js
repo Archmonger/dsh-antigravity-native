@@ -80,3 +80,55 @@ test('fitContext returns everything when it fits', async () => {
   const out = fitContext([[{ type: 'text', text: 'a' }], [{ type: 'text', text: 'b' }]])
   assert.deepEqual(out.map((b) => b.text), ['a', 'b'])
 })
+
+/** Same shape and size as a real bili nudge: request, long fixed rules, ranges, trailer. */
+function realisticNudge() {
+  const ranges = Array.from({ length: 11 }, (_, i) => `  m00${100 + i * 10}–m00${105 + i * 10}  2 msgs  3.1K [tool 100% | text 0%]`)
+  return [
+    { type: 'text', text: '<harness-context source="user">\n' },
+    {
+      type: 'text',
+      text: [
+        'This is an efficiency nudge to compress early and keep context lean.',
+        '+34.6K since last nudge',
+        'HOW TO COMPRESS',
+        ...Array.from({ length: 62 }, (_, i) => `- fixed rule ${i} — ${'x'.repeat(80)}`),
+        'Compressible ranges (11, oldest first):',
+        ...ranges,
+        `[Per-summary length budget: ${'y'.repeat(700)}]`,
+        `[ACP marker integrity: ${'z'.repeat(780)}]`,
+      ].join('\n'),
+    },
+    { type: 'text', text: '\n</harness-context>' },
+  ]
+}
+
+test('a full-size compaction nudge keeps its request and every range inline', async () => {
+  const { CONTEXT_RESERVE_BYTES, fitContext, inlineBytes } = await import('../lib/inline-budget.js')
+  const dir = mkdtempSync(join(tmpdir(), 'fitctx-'))
+  const nudge = realisticNudge()
+  assert.ok(inlineBytes(nudge) > 8_500, `fixture is ${inlineBytes(nudge)} bytes`)
+  const steering = [{ type: 'text', text: 'please also update the changelog' }]
+  const out = fitContext([steering, nudge], { dir, id: 'n' })
+  const text = out.map((b) => b.text).join('')
+  assert.match(text, /efficiency nudge to compress early/)
+  assert.match(text, /Compressible ranges \(11, oldest first\)/)
+  assert.equal(text.match(/2 msgs {2}3\.1K/g).length, 11)
+  assert.match(text, /please also update the changelog/, 'short steering is not crowded out')
+  assert.match(text, /<\/harness-context>$/)
+  assert.ok(inlineBytes(out) <= CONTEXT_RESERVE_BYTES)
+  const saved = /saved at (\S+\.txt)/.exec(text)[1]
+  assert.equal(readFileSync(saved, 'utf8'), nudge.map((b) => b.text).join(''))
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('an oversized image in harness context is saved and pointed to, not dropped', async () => {
+  const { fitContext } = await import('../lib/inline-budget.js')
+  const dir = mkdtempSync(join(tmpdir(), 'fitctx-'))
+  const out = fitContext([[{ type: 'text', text: 'look at this' }, image(20_000)]], { dir, id: 'i' })
+  const text = out.map((b) => b.text ?? '').join('')
+  assert.match(text, /look at this/)
+  const saved = /saved at (\S+\.png)/.exec(text)[1]
+  assert.equal(readFileSync(saved).length, 20_000)
+  rmSync(dir, { recursive: true, force: true })
+})
