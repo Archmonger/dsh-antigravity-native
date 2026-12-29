@@ -11,7 +11,7 @@ tools and history around it.
 > Not affiliated with, endorsed by, or sponsored by Google, DeepSeek, or the
 > Antigravity project. "Antigravity" and "Gemini" are used descriptively.
 >
-> **Status:** 0.3.1. The provider has offline integration tests and live checks
+> **Status:** 0.3.2. The provider has offline integration tests and live checks
 > against `agy` 1.5.30/1.5.31 and 1.6.3. The CLI protocols are undocumented and may change
 > between agy releases.
 
@@ -112,6 +112,11 @@ against live CLI builds, are documented in
   during a tool loop (steering, reminders, billion-context nudges) rides on the
   last tool result, with room reserved for it. If the newest message is too
   long, its start and end stay inline and the full text is saved to a file.
+- **Oversized image requests offload older images**: the provider measures the
+  wire JSON body without materializing it. When it would exceed V8's string
+  limit, it asks the host to offload the oldest eligible images and retries;
+  omitted images appear as placeholder text in wire, history, and tool results
+  instead of failing the turn with `Invalid string length`.
 - **Large replays are not truncated**: agy caps one user input step at
   192,000 UTF-8 bytes (approximately 131,072 tokens) and silently drops the
   tail, which loses both history and the trailing current request. On ACP a
